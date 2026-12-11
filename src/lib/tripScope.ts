@@ -15,6 +15,7 @@ import {
   type GeoPoint,
 } from './geocode'
 import { normalizeStateValue } from './usStates'
+import { sameCity } from './tripText'
 import type { TripOrigin } from './tripPlanner'
 
 export function describeTripScope(filterState: string, filterCity: string, filterArea: string): string {
@@ -94,4 +95,37 @@ export async function resolveTripScopeOrigin(opts: {
   }
 
   return null
+}
+
+/**
+ * Where a picked city sits on the map — the center of a "within N miles of
+ * Honesdale" trip. Uses the user's own shops in that town first (already
+ * pinned, no network), then the city geocoder.
+ */
+export async function resolveCityCenter(
+  city: string,
+  state: string,
+  contacts: Contact[],
+): Promise<GeoPoint | null> {
+  const want = city.trim()
+  if (!want) return null
+  const st = normalizeStateValue(state)
+  const inTown = contacts.filter((c) => (
+    sameCity(c.city, want) && (!st || normalizeStateValue(c.state) === st)
+  ))
+  const fromShops = centroidFromContacts(inTown)
+  if (fromShops) return fromShops
+  const stateForLookup = st || normalizeStateValue(inTown[0]?.state) || ''
+  return (await geocodeCityCoords(want, stateForLookup))
+    ?? (await geocodePlace(stateForLookup ? `${want}, ${stateForLookup}` : want))
+}
+
+/** Best position we already know for a contact without any network call. */
+export function knownContactPoint(c: Contact): GeoPoint | null {
+  const pin = getCachedPinPoint(c)
+  if (pin) return pin.point
+  const city = (c.city || '').trim()
+  if (!city) return null
+  return getCachedCityCoords(city, (c.state || '').trim())
+    ?? getCachedCityCoords(city, normalizeStateValue(c.state))
 }

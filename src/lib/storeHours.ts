@@ -253,6 +253,53 @@ function readOpenState(place: GooglePlaceResult | null): StoreOpenStatus {
   return status('unknown', 'No hours listed')
 }
 
+/**
+ * Find a shop by name on Google Places — for cards whose address is just a
+ * street line ("901 MAIN STREET") with no city, state or ZIP, which no
+ * geocoder can place on its own. Returns null without a Maps key.
+ */
+export async function findBusinessPoint(
+  contact: Contact,
+): Promise<{ lat: number; lng: number; address: string } | null> {
+  if (!mapsKeyAvailable()) return null
+  const business = (contact.company || contact.name || '').trim()
+  if (!business) return null
+  let service: GooglePlacesService
+  try {
+    service = await loadPlacesService()
+  } catch {
+    return null
+  }
+  const queries = [
+    [business, contact.address, contact.city, contact.state, contact.zip].filter(Boolean).join(', '),
+    [business, contact.city, contact.state].filter(Boolean).join(', '),
+  ].filter((q, i, all) => q && all.indexOf(q) === i)
+
+  for (const query of queries) {
+    const hit = await new Promise<{ lat: number; lng: number; address: string } | null>((resolve) => {
+      service.findPlaceFromQuery(
+        { query, fields: ['geometry', 'formatted_address', 'name'] },
+        (results, status) => {
+          const loc = results?.[0]?.geometry?.location
+          if (status !== 'OK' || !loc) {
+            resolve(null)
+            return
+          }
+          const address = results?.[0]?.formatted_address ?? ''
+          // Stay in the US — a bare name can match a shop abroad.
+          if (address && !/\b(USA|United States)\b/.test(address)) {
+            resolve(null)
+            return
+          }
+          resolve({ lat: loc.lat(), lng: loc.lng(), address })
+        },
+      )
+    })
+    if (hit) return hit
+  }
+  return null
+}
+
 export async function getStoreOpenStatus(contact: Contact): Promise<StoreOpenStatus> {
   const cached = openStatusCache.get(contact.id)
   if (cached && Date.now() - cached.updatedAt < OPEN_STATUS_CACHE_TTL_MS) return cached

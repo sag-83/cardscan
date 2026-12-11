@@ -16,7 +16,7 @@ import {
   getCachedCityCoords,
   type GeoPoint,
 } from './geocode'
-import { loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
+import { findBusinessPoint, loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
 
 export type MapPinKind = 'customer' | 'prospect'
 
@@ -69,9 +69,17 @@ function addressLine(c: Contact): string {
 }
 
 function cacheKey(c: Contact): string {
-  return [c.address, c.city, c.state, c.zip]
+  // Street-only cards used to be geocoded blind (random "Main Street"); a
+  // separate key makes those stale pins drop out and resolve by business name.
+  const prefix = hasTownInfo(c) ? '' : `biz:${(c.company || c.name || '').trim().toUpperCase()}|`
+  return prefix + [c.address, c.city, c.state, c.zip]
     .map((p) => (p ?? '').trim().toUpperCase().replace(/\s+/g, ' '))
     .join('|')
+}
+
+/** City, state or ZIP — enough to pin a street line to one town. */
+export function hasTownInfo(c: Contact): boolean {
+  return Boolean((c.city || c.zip || '').trim())
 }
 
 function hasMappableLocation(c: Contact): boolean {
@@ -143,6 +151,16 @@ async function refineStreetPin(
 
   const query = addressLine(c)
   if (!query) return null
+
+  // Street only ("901 MAIN STREET") — every town has one, so a plain geocode
+  // would drop the pin on a random Main Street. Look the shop up by name.
+  if (!hasTownInfo(c)) {
+    const biz = await findBusinessPoint(c)
+    if (!biz) return null
+    const point = { lat: biz.lat, lng: biz.lng }
+    pinCache.set(key, { ...point, exact: true, savedAt: Date.now() })
+    return { point, exact: true }
+  }
 
   // Prefer Google when available — much more accurate for US street addresses.
   const googleHit = await googleGeocode(query, signal)

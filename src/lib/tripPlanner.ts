@@ -36,6 +36,7 @@ import { fetchDrivingMatrix } from './osrm'
 import { ORIGIN_INDEX, planRoute, type CostMatrix } from './routeOptimizer'
 import { isStateOutOfRange } from './stateBounds'
 import { getCachedPinPoint } from './customerMapPins'
+import { findBusinessPoint } from './storeHours'
 
 /**
  * Who to put on the route.
@@ -193,6 +194,9 @@ async function locateForTrip(contact: Contact): Promise<{ point: GeoPoint; appro
   const resolved = await geocodeContactLocation(contact)
   if (resolved) return resolved
   if (pin) return { point: pin.point, approximate: true }
+  // Street-only card ("901 MAIN STREET") — find the shop by name instead.
+  const biz = await findBusinessPoint(contact)
+  if (biz) return { point: { lat: biz.lat, lng: biz.lng }, approximate: false }
   return null
 }
 
@@ -255,11 +259,14 @@ function groupByCoarseLocation(contacts: Contact[]): Map<string, CoarseGroup> {
     const zip = (contact.zip ?? '').trim()
 
     const kind: 'city' | 'zip' = city ? 'city' : 'zip'
-    if (kind === 'zip' && !zip) continue
 
+    // Street-only cards (no city / ZIP) used to vanish here. They share a
+    // group with no coarse point, so each one gets an individual lookup
+    // (saved map pin or Google business search) and the radius check.
     const key = kind === 'city'
       ? `city:${city.toUpperCase()}|${state.toUpperCase()}`
-      : `zip:${zip.toUpperCase()}`
+      : zip ? `zip:${zip.toUpperCase()}` : 'street-only'
+
 
     const existing = groups.get(key)
     if (existing) existing.contacts.push(contact)
@@ -270,9 +277,9 @@ function groupByCoarseLocation(contacts: Contact[]): Map<string, CoarseGroup> {
 }
 
 function resolveCoarseGroup(group: CoarseGroup): Promise<GeoPoint | null> {
-  return group.kind === 'city'
-    ? geocodeCityCoords(group.city, group.state)
-    : geocodePostalCode(group.zip)
+  if (group.kind === 'city') return geocodeCityCoords(group.city, group.state)
+  if (!group.zip) return Promise.resolve(null)
+  return geocodePostalCode(group.zip)
 }
 
 export interface LocatedContact {

@@ -22,6 +22,7 @@ import {
   type PlaceSuggestion,
 } from './geocode'
 import { compactText, displayCity } from './tripText'
+import { resolveSinglePin } from './customerMapPins'
 import { normalizeStateValue } from './usStates'
 import { loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
 
@@ -365,7 +366,12 @@ export async function resolveTripPlace(
   if (suggestion.kind === 'contact' && suggestion.contactId) {
     const contact = contacts.find((c) => c.id === suggestion.contactId)
     if (!contact) return null
-    const loc = await geocodeContactLocation(contact)
+    // Same lookup the map uses: cached pin → street → business name on
+    // Google (cards with only "901 MAIN STREET") → ZIP / city.
+    const pin = await resolveSinglePin(contact, signal)
+    const loc = pin
+      ? { point: pin.point, approximate: pin.approximate }
+      : await geocodeContactLocation(contact)
     if (!loc || signal?.aborted) return null
     const address = contactAddressLine(contact)
     const title = (contact.company || contact.name || suggestion.label).trim()

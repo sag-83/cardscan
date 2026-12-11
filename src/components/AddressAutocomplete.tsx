@@ -42,6 +42,8 @@ export function AddressAutocomplete({
   const [resolving, setResolving] = useState(false)
   const [searched, setSearched] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
+  /** Shown when a picked shop couldn't be placed — says why and what to fix. */
+  const [pickNote, setPickNote] = useState('')
 
   const abortRef = useRef<AbortController | null>(null)
   const blurTimer = useRef<number | null>(null)
@@ -113,17 +115,26 @@ export function AddressAutocomplete({
       const resolved = await resolveTripPlace(suggestion, contactsRef.current, controller.signal)
       if (controller.signal.aborted) return
       if (!resolved) {
-        // Still fill the text so the user can Plan and let geocodePlace try.
+        // Don't paste "NAME, OWNER · 901 MAIN STREET" into the box — no
+        // geocoder can read that. Keep the shop name and explain the gap.
         chosenRef.current = suggestion.label
-        onChange(suggestion.subtitle && suggestion.kind === 'contact'
-          ? `${suggestion.label}, ${suggestion.subtitle}`
-          : suggestion.label)
+        onChange(suggestion.label)
         onResolve(null)
+        if (suggestion.kind === 'contact') {
+          const c = contactsRef.current.find((row) => row.id === suggestion.contactId)
+          const missingTown = c && !(c.city || c.zip || '').trim()
+          setPickNote(missingTown
+            ? `${suggestion.label} has no city or ZIP on its card, and Google couldn't find it by name. Open the card and add the city + ZIP, or type the full address here.`
+            : `Couldn't place ${suggestion.label} on the map. Check its address on the card, or type the full address here.`)
+        } else {
+          setPickNote(`Couldn't place “${suggestion.label}”. Try a fuller address with city and state.`)
+        }
         setOpen(false)
         setItems([])
         return
       }
       chosenRef.current = resolved.label
+      setPickNote('')
       onChange(resolved.label)
       onResolve(resolved)
       setOpen(false)
@@ -177,6 +188,7 @@ export function AddressAutocomplete({
           value={value}
           onChange={(event) => {
             chosenRef.current = null
+            setPickNote('')
             onChange(event.target.value)
             onResolve(null)
           }}
@@ -213,6 +225,12 @@ export function AddressAutocomplete({
           />
         )}
       </div>
+
+      {pickNote && !showList && (
+        <div style={{ marginTop: 6, fontSize: 12, lineHeight: 1.45, color: 'var(--danger, #ff453a)', fontWeight: 600 }}>
+          {pickNote}
+        </div>
+      )}
 
       {showList && (
         <ul

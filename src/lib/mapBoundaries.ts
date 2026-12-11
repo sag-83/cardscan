@@ -5,6 +5,7 @@
 
 import type { Contact } from '../types/contact'
 import { normalizeStateValue } from './usStates'
+import { sameCity } from './tripText'
 
 export type BoundaryFilter = {
   state: string
@@ -239,7 +240,7 @@ export async function buildBoundaryLayers(
     }
   } else if (city) {
     const pts = contacts
-      .filter((c) => c.city === city)
+      .filter((c) => sameCity(c.city, city))
       .filter((c) => !state || normalizeStateValue(c.state) === state)
       .map((c) => pointsFor(c))
       .filter((p): p is { lat: number; lng: number } => !!p)

@@ -13,7 +13,16 @@
  */
 
 import type { Contact } from '../types/contact'
-import { geocodeContactLocation, searchPlaces, type GeoPoint, type PlaceSuggestion } from './geocode'
+import {
+  geocodeCityCoords,
+  geocodeContactLocation,
+  geocodePlace,
+  searchPlaces,
+  type GeoPoint,
+  type PlaceSuggestion,
+} from './geocode'
+import { compactText, displayCity } from './tripText'
+import { normalizeStateValue } from './usStates'
 import { loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
 
 export type { PlaceSuggestion }
@@ -25,6 +34,8 @@ export interface TripPlaceSuggestion extends PlaceSuggestion {
   /** Google Places id — resolve with {@link resolveTripPlace} on pick. */
   placeId?: string
   contactId?: string
+  /** A town the user has saved shops in — resolved to its centroid on pick. */
+  city?: { city: string; state: string }
 }
 
 const CONTACT_LIMIT = 5
@@ -100,6 +111,36 @@ export function suggestContacts(query: string, contacts: Contact[]): TripPlaceSu
         contactId: c.id,
       }
     })
+}
+
+/**
+ * Towns from the user's own cards: typing "hones" offers "Honesdale, PA"
+ * even when the web geocoders are slow, rate-limited or return nothing.
+ */
+export function suggestCities(query: string, contacts: Contact[]): TripPlaceSuggestion[] {
+  const q = compactText(query.split(',')[0])
+  if (q.length < 2) return []
+  const byKey = new Map<string, { city: string; state: string; count: number }>()
+  for (const c of contacts) {
+    const ck = compactText(c.city)
+    if (!ck || !ck.startsWith(q)) continue
+    const state = normalizeStateValue(c.state) || (c.state ?? '').trim()
+    const key = `${ck}|${state}`
+    const row = byKey.get(key)
+    if (row) row.count++
+    else byKey.set(key, { city: displayCity(c.city ?? ''), state, count: 1 })
+  }
+  return [...byKey.values()]
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 3)
+    .map((row) => ({
+      label: [row.city, row.state].filter(Boolean).join(', '),
+      subtitle: `Town · ${row.count} saved shop${row.count === 1 ? '' : 's'}`,
+      point: { lat: 0, lng: 0 },
+      exact: false,
+      kind: 'place' as const,
+      city: { city: row.city, state: row.state },
+    }))
 }
 
 async function suggestFromGoogle(query: string, signal?: AbortSignal): Promise<TripPlaceSuggestion[]> {
@@ -242,6 +283,7 @@ export async function suggestPlaces(
   if (query.length < 2) return []
 
   const contactHits = suggestContacts(query, contacts)
+  const cityHits = suggestCities(query, contacts)
 
   let placeHits: TripPlaceSuggestion[] = []
 
@@ -275,7 +317,7 @@ export async function suggestPlaces(
   }
 
   if (signal?.aborted) return []
-  return dedupePlaces([...contactHits, ...placeHits]).slice(0, CONTACT_LIMIT + PLACE_LIMIT)
+  return dedupePlaces([...cityHits, ...contactHits, ...placeHits]).slice(0, CONTACT_LIMIT + PLACE_LIMIT + 3)
 }
 
 async function resolveGooglePlaceId(
@@ -333,6 +375,13 @@ export async function resolveTripPlace(
       exact: !loc.approximate,
       contactId: contact.id,
     }
+  }
+
+  if (suggestion.city) {
+    const { city, state } = suggestion.city
+    const point = await geocodeCityCoords(city, state) ?? await geocodePlace(suggestion.label)
+    if (!point || signal?.aborted) return null
+    return { label: suggestion.label, point, exact: false }
   }
 
   if (suggestion.placeId) {

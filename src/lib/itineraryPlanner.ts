@@ -1,16 +1,14 @@
 /**
- * Multi-day area itinerary — progressive geographic sweep, not onion peeling.
- *
- * Peeling “nearest cluster each day from the same base” zigzagged (day 1 north,
- * day 2 south, day 4 next to day 1…). Instead:
+ * Multi-day area itinerary — leave from the user’s Start, work outward.
  *
  *   1. Locate shops inside the radius once.
- *   2. Project them onto the principal axis of the territory (from the start
- *      through the cloud) so travel advances in one direction.
- *   3. Slice that ordered list into contiguous day bands.
- *   4. Within each day, cheapest-insertion + 2-opt on road times (same engine
- *      as a single-day plan / TSP heuristic — Dijkstra/A* sit under OSRM for
- *      the road matrix).
+ *   2. Order them by distance from Start (Home / My location / Place).
+ *      Day 1 is always the nearest band — never a far cluster while a near
+ *      one waits for Day 3.
+ *   3. Soft-pack each band along the territory’s long axis so a day doesn’t
+ *      ping-pong across town.
+ *   4. Within each day, cheapest-insertion + 2-opt on road times (Dijkstra/A*
+ *      under OSRM for the road matrix).
  *   5. Chain days: tomorrow starts where today ended — no teleporting.
  */
 
@@ -37,6 +35,7 @@ export interface ItineraryRequest {
   contacts: Contact[]
   /** Contact ids to never put on any day (already logged visits, etc.). */
   omitIds: Set<string>
+  /** Where the trip physically starts (Home / My location / Place). */
   origin: TripOrigin
   end: TripEnd | null
   dayCount: number
@@ -45,6 +44,11 @@ export interface ItineraryRequest {
   filterState: string
   filterCity: string
   filterArea: string
+  /**
+   * Optional center for the mile radius (e.g. Maryland when filtering MD while
+   * starting from NJ home). Route day 1 still leaves from `origin`.
+   */
+  radiusFrom?: { lat: number; lng: number }
   onProgress?: (dayIndex: number, dayCount: number, progress: TripProgress) => void
   signal?: AbortSignal
 }
@@ -113,20 +117,20 @@ function alongAxis(
 }
 
 /**
- * Split an axis-sorted list into `dayCount` contiguous bands.
- * Extra shops beyond stopsPerDay stay in-band as candidates; routing caps them.
+ * Split a distance-from-start sorted list into `dayCount` contiguous bands.
+ * Index 0 = nearest to Start (Day 1). Last = farthest.
  */
-function partitionProgressive(
-  sorted: LocatedContact[],
+function partitionFromStart(
+  sortedNearestFirst: LocatedContact[],
   dayCount: number,
   stopsPerDay: number,
 ): LocatedContact[][] {
-  if (!sorted.length) return []
+  if (!sortedNearestFirst.length) return []
   const bands: LocatedContact[][] = Array.from({ length: dayCount }, () => [])
-  const n = sorted.length
+  const n = sortedNearestFirst.length
   for (let i = 0; i < n; i++) {
     const day = Math.min(dayCount - 1, Math.floor((i * dayCount) / n))
-    bands[day].push(sorted[i])
+    bands[day].push(sortedNearestFirst[i])
   }
 
   // Soft balance: if a band is empty, borrow from a neighbour.
@@ -139,6 +143,16 @@ function partitionProgressive(
   }
 
   return bands.filter((b) => b.length > 0)
+}
+
+/** Mean miles from Start — used to guarantee Day 1 is the near band. */
+function meanMilesFrom(
+  origin: { lat: number; lng: number },
+  band: LocatedContact[],
+): number {
+  if (!band.length) return Number.POSITIVE_INFINITY
+  const total = band.reduce((sum, row) => sum + distanceBetween(origin, row.point), 0)
+  return total / band.length
 }
 
 /** Prefer denser local packs inside a band when it overshoots stopsPerDay. */
@@ -201,29 +215,51 @@ export async function planItinerary(req: ItineraryRequest): Promise<TripItinerar
     dayOptions,
     (progress) => req.onProgress?.(0, dayCount, progress),
     req.signal,
+    req.radiusFrom,
   )
 
   if (located.length === 0) {
     throw new TripPlanError(
-      `No contacts within ${Math.round(req.options.radiusMiles)} miles of ${req.origin.label}. Try a wider radius.`,
+      `No contacts within ${Math.round(req.options.radiusMiles)} miles. Try a wider radius.`,
     )
   }
 
-  const axis = progressiveAxis(req.origin.point, located)
-  const sorted = [...located].sort((a, b) => (
-    alongAxis(req.origin.point, a.point, axis)
-    - alongAxis(req.origin.point, b.point, axis)
+  // Day 1 = shops closest to Start (Home). Later days push farther out.
+  const nearestFirst = [...located].sort((a, b) => (
+    distanceBetween(req.origin.point, a.point)
+    - distanceBetween(req.origin.point, b.point)
   ))
 
-  const bands = partitionProgressive(sorted, dayCount, stopsPerDay)
+  let bands = partitionFromStart(nearestFirst, dayCount, stopsPerDay)
+
+  // Belt-and-suspenders: if somehow Day 1 is farther than the last day, flip.
+  if (bands.length >= 2) {
+    const firstMean = meanMilesFrom(req.origin.point, bands[0])
+    const lastMean = meanMilesFrom(req.origin.point, bands[bands.length - 1])
+    if (firstMean > lastMean + 1) bands = [...bands].reverse()
+  }
+
+  // Inside each day, order candidates along the long axis so trim/routing
+  // prefers a one-way sweep instead of criss-crossing the band.
+  const axis = progressiveAxis(req.origin.point, located)
+  bands = bands.map((band) => (
+    [...band].sort((a, b) => (
+      alongAxis(req.origin.point, a.point, axis)
+      - alongAxis(req.origin.point, b.point, axis)
+    ))
+  ))
+
   const days: TripItinerary['days'] = []
 
+  // Always begin Day 1 from the user’s Start — never a territory centroid.
   let cursor: TripOrigin = req.origin
 
   for (let i = 0; i < bands.length; i++) {
     if (req.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
 
     const isLast = i === bands.length - 1
+    // Day 1: pick shops nearest to Home first. Later days: nearest to where
+    // yesterday ended so the overnight handoff stays short.
     const bandPicks = trimBandToBudget(bands[i], cursor.point, stopsPerDay)
     if (!bandPicks.length) continue
 
@@ -249,10 +285,14 @@ export async function planItinerary(req: ItineraryRequest): Promise<TripItinerar
     if (plan.stops.length === 0) continue
 
     const last = plan.stops[plan.stops.length - 1]
+    const first = plan.stops[0]
+    const dayTitlePlace = i === 0
+      ? (first.contact.city || first.contact.state || 'area')
+      : (last.contact.city || last.contact.state || 'area')
     days.push({
       dayIndex: days.length + 1,
       kind: 'area',
-      title: `Day ${days.length + 1} · ${last.contact.city || last.contact.state || 'area'}`,
+      title: `Day ${days.length + 1} · ${dayTitlePlace}`,
       originLabel: plan.origin.label,
       endLabel: plan.end?.label || (last.contact.company || last.contact.name || ''),
       stops: snapshotFromPlan(plan),
@@ -286,6 +326,7 @@ export async function planItinerary(req: ItineraryRequest): Promise<TripItinerar
     dayCount: days.length,
     stopsPerDay,
     originLabel: req.origin.label,
+    originPoint: { ...req.origin.point },
     endLabel: req.end?.label ?? '',
     filterState: req.filterState,
     filterCity: req.filterCity,

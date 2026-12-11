@@ -35,6 +35,7 @@ import {
 import { fetchDrivingMatrix } from './osrm'
 import { ORIGIN_INDEX, planRoute, type CostMatrix } from './routeOptimizer'
 import { isStateOutOfRange } from './stateBounds'
+import { getCachedPinPoint } from './customerMapPins'
 
 /**
  * Who to put on the route.
@@ -182,6 +183,20 @@ function hasAnyLocation(contact: Contact): boolean {
 }
 
 /**
+ * Street position for a stop. The map has usually already pinned this shop
+ * (Google geocoder when a key is set — far more accurate than a fresh
+ * Nominatim lookup), so reuse that pin before hitting the network.
+ */
+async function locateForTrip(contact: Contact): Promise<{ point: GeoPoint; approximate: boolean } | null> {
+  const pin = getCachedPinPoint(contact)
+  if (pin?.exact) return { point: pin.point, approximate: false }
+  const resolved = await geocodeContactLocation(contact)
+  if (resolved) return resolved
+  if (pin) return { point: pin.point, approximate: true }
+  return null
+}
+
+/**
  * Ranks a contact for breaking ties between stops that cost the same to visit.
  * A whole building of tenants shares one coordinate, so without this the cap
  * would just take whoever sorted first alphabetically. Known customers come
@@ -295,8 +310,11 @@ export async function planTrip(
   options: TripOptions,
   onProgress?: (progress: TripProgress) => void,
   signal?: AbortSignal,
+  /** Where the mile radius is measured from (defaults to start). Route still leaves from `origin`. */
+  radiusFrom?: GeoPoint,
 ): Promise<TripPlan> {
   const skipped: TripSkipped = { noAddress: 0, outOfRadius: 0, unresolved: 0, overCap: 0 }
+  const radiusCenter = radiusFrom ?? origin.point
 
   const audience = contacts.filter((contact) => matchesTripAudience(contact, options.priority))
   if (audience.length === 0) {
@@ -323,7 +341,7 @@ export async function planTrip(
   // Without this, a library spread over thirty states would geocode every one
   // of its cities just to learn that most are a thousand miles away.
   const nearby = addressable.filter((contact) => {
-    if (!isStateOutOfRange(contact.state ?? '', origin.point, options.radiusMiles)) return true
+    if (!isStateOutOfRange(contact.state ?? '', radiusCenter, options.radiusMiles)) return true
     skipped.outOfRadius++
     return false
   })
@@ -360,27 +378,39 @@ export async function planTrip(
     scanned++
   }
 
-  const inRange: { contact: Contact; coarseMiles: number }[] = []
+  const inRange: { contact: Contact; radiusMiles: number; fromStartMiles: number }[] = []
   for (const group of groups.values()) {
     const point = coarsePoints.get(group)
     if (!point) {
-      skipped.unresolved += group.contacts.length
+      // The city/ZIP lookup failed (typo, tiny town, OCR noise). Don't drop
+      // the shop — its street address or saved map pin may still place it.
+      // The exact radius check below decides.
+      group.contacts.forEach((contact) => inRange.push({
+        contact,
+        radiusMiles: options.radiusMiles,
+        fromStartMiles: Number.POSITIVE_INFINITY,
+      }))
       continue
     }
-    const coarseMiles = distanceBetween(origin.point, point)
+    const fromRadius = distanceBetween(radiusCenter, point)
     // A city centroid can sit outside the radius while a shop on the near edge
     // of town sits inside it, so this cut is deliberately loose. The real check
     // happens below, once street coordinates are known.
-    if (coarseMiles > options.radiusMiles + COARSE_RADIUS_BUFFER_MILES) {
+    if (fromRadius > options.radiusMiles + COARSE_RADIUS_BUFFER_MILES) {
       skipped.outOfRadius += group.contacts.length
       continue
     }
-    group.contacts.forEach((contact) => inRange.push({ contact, coarseMiles }))
+    const fromStart = distanceBetween(origin.point, point)
+    group.contacts.forEach((contact) => inRange.push({
+      contact,
+      radiusMiles: fromRadius,
+      fromStartMiles: fromStart,
+    }))
   }
 
   if (inRange.length === 0) {
     throw new TripPlanError(
-      `No contacts within ${Math.round(options.radiusMiles)} miles of ${origin.label}. Try a wider radius.`,
+      `No contacts within ${Math.round(options.radiusMiles)} miles. Try a wider radius.`,
     )
   }
 
@@ -389,8 +419,9 @@ export async function planTrip(
     MAX_SHORTLIST,
     Math.max(MIN_SHORTLIST, options.maxStops * SHORTLIST_MULTIPLIER),
   )
+  // Prefer shops closest to the user's Start (home), not the radius center.
   const shortlist = [...inRange]
-    .sort((a, b) => a.coarseMiles - b.coarseMiles)
+    .sort((a, b) => a.fromStartMiles - b.fromStartMiles)
     .slice(0, shortlistSize)
 
   const located: LocatedContact[] = []
@@ -406,7 +437,7 @@ export async function planTrip(
     })
     locatedCount++
 
-    const resolved = await geocodeContactLocation(contact)
+    const resolved = await locateForTrip(contact)
     if (!resolved) {
       skipped.unresolved++
       droppedFromShortlist++
@@ -415,7 +446,7 @@ export async function planTrip(
 
     // Now that the real position is known, enforce the radius the user asked
     // for. The coarse pass intentionally let near-misses through.
-    if (distanceBetween(origin.point, resolved.point) > options.radiusMiles) {
+    if (distanceBetween(radiusCenter, resolved.point) > options.radiusMiles) {
       skipped.outOfRadius++
       droppedFromShortlist++
       continue
@@ -553,8 +584,11 @@ export async function locateTripCandidates(
   options: TripOptions,
   onProgress?: (progress: TripProgress) => void,
   signal?: AbortSignal,
+  /** Mile-radius center; defaults to start. Sorting still prefers shops near `origin`. */
+  radiusFrom?: GeoPoint,
 ): Promise<{ located: LocatedContact[]; skipped: TripSkipped }> {
   const skipped: TripSkipped = { noAddress: 0, outOfRadius: 0, unresolved: 0, overCap: 0 }
+  const radiusCenter = radiusFrom ?? origin.point
 
   const audience = contacts.filter((contact) => matchesTripAudience(contact, options.priority))
   const addressable = audience.filter((contact) => {
@@ -564,7 +598,7 @@ export async function locateTripCandidates(
   })
 
   const nearby = addressable.filter((contact) => {
-    if (!isStateOutOfRange(contact.state ?? '', origin.point, options.radiusMiles)) return true
+    if (!isStateOutOfRange(contact.state ?? '', radiusCenter, options.radiusMiles)) return true
     skipped.outOfRadius++
     return false
   })
@@ -598,10 +632,11 @@ export async function locateTripCandidates(
   for (const group of groups.values()) {
     const point = coarsePoints.get(group)
     if (!point) {
-      skipped.unresolved += group.contacts.length
+      // Coarse lookup failed — keep the shops; the street pass decides.
+      inRange.push(...group.contacts)
       continue
     }
-    const coarseMiles = distanceBetween(origin.point, point)
+    const coarseMiles = distanceBetween(radiusCenter, point)
     if (coarseMiles > options.radiusMiles + COARSE_RADIUS_BUFFER_MILES) {
       skipped.outOfRadius += group.contacts.length
       continue
@@ -614,8 +649,7 @@ export async function locateTripCandidates(
     MAX_SHORTLIST * 2,
     Math.max(MIN_SHORTLIST, options.maxStops * SHORTLIST_MULTIPLIER * 2),
   )
-  // Prefer contacts closer to origin (coarse city / ZIP) so the progressive
-  // sweep starts with reachable shops first.
+  // Prefer contacts closer to the user's Start so day 1 begins near home.
   const contactCoarse = new Map<string, GeoPoint>()
   for (const group of groups.values()) {
     const point = coarsePoints.get(group)
@@ -642,12 +676,12 @@ export async function locateTripCandidates(
       label: contact.company || contact.name || 'Contact',
     })
     locatedCount++
-    const resolved = await geocodeContactLocation(contact)
+    const resolved = await locateForTrip(contact)
     if (!resolved) {
       skipped.unresolved++
       continue
     }
-    if (distanceBetween(origin.point, resolved.point) > options.radiusMiles) {
+    if (distanceBetween(radiusCenter, resolved.point) > options.radiusMiles) {
       skipped.outOfRadius++
       continue
     }

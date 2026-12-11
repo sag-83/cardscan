@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { distinctCities, sameArea, sameCity } from '../../lib/tripText'
 import {
   ArrowDown,
   ArrowUp,
@@ -87,6 +88,9 @@ import {
   type TripStop,
 } from '../../lib/tripPlanner'
 import { describeTripScope, resolveTripScopeOrigin } from '../../lib/tripScope'
+
+/** City / area filters include the whole territory up to this far from its center. */
+const TERRITORY_RADIUS_MILES = 300
 
 const SETTINGS_KEY = 'cs_trip_options_v1'
 
@@ -285,7 +289,7 @@ export function TripScreen() {
     const source = filterState
       ? contacts.filter((c) => normalizeStateValue(c.state) === filterState)
       : contacts
-    return [...new Set(source.map((c) => c.city).filter(Boolean))].sort()
+    return distinctCities(source)
   }, [contacts, filterState])
 
   // Anyone whose most recent call ended in interest. The point of the calling
@@ -303,7 +307,7 @@ export function TripScreen() {
   // PA shouldn't list Long Island / Staten Island.
   const areaSource = useMemo(() => contacts.filter((c) => {
     if (filterState && normalizeStateValue(c.state) !== filterState) return false
-    if (filterCity && c.city !== filterCity) return false
+    if (!sameCity(c.city, filterCity)) return false
     if (filterType === 'customer' && !c.is_customer) return false
     if (filterType === 'goods_shown' && !c.visited) return false
     if (filterType === 'goods_shown_prospects' && !(c.visited && !c.is_customer)) return false
@@ -328,13 +332,12 @@ export function TripScreen() {
 
   useEffect(() => {
     if (filterArea && !areas.includes(filterArea)) setFilterArea('')
-    if (filterCity && !cities.includes(filterCity)) setFilterCity('')
   }, [areas, cities, filterArea, filterCity])
 
   const scoped = useMemo(() => contacts.filter((c) => {
     if (filterState && normalizeStateValue(c.state) !== filterState) return false
-    if (filterCity && c.city !== filterCity) return false
-    if (filterArea && c.area !== filterArea) return false
+    if (!sameCity(c.city, filterCity)) return false
+    if (!sameArea(c.area, filterArea)) return false
     if (filterType === 'customer' && !c.is_customer) return false
     if (filterType === 'goods_shown' && !c.visited) return false
     // Main conversion list: shown goods, but not a customer yet.
@@ -436,6 +439,46 @@ export function TripScreen() {
     return omit
   }
 
+  /**
+   * Say exactly which filter emptied the list, instead of a generic
+   * "no contacts match" that leaves the user guessing.
+   */
+  function explainEmptyScope(): string {
+    let rows = contacts
+    const steps: Array<[string, (c: Contact) => boolean]> = [
+      [`state ${filterState}`, (c) => !filterState || normalizeStateValue(c.state) === filterState],
+      [`city “${filterCity}”`, (c) => sameCity(c.city, filterCity)],
+      [`area “${filterArea}”`, (c) => sameArea(c.area, filterArea)],
+      ['the “Who” filter', (c) => {
+        if (filterType === 'customer') return Boolean(c.is_customer)
+        if (filterType === 'goods_shown') return Boolean(c.visited)
+        if (filterType === 'goods_shown_prospects') return Boolean(c.visited && !c.is_customer)
+        if (filterType === 'not_visited') return !c.visited
+        if (filterType === 'call_interested') return interestedIds.has(c.id)
+        return true
+      }],
+      ['the star filter', (c) => !(minStars > 0 && c.stars < minStars)],
+    ]
+    for (const [name, keep] of steps) {
+      const next = rows.filter(keep)
+      if (next.length === 0) {
+        if (name.startsWith('city')) {
+          const cityHere = filterState ? ` in ${filterState}` : ''
+          return `No saved contacts have the city “${filterCity}”${cityHere}. Check the spelling, or pick a city from the list.`
+        }
+        return `${rows.length} contact${rows.length === 1 ? '' : 's'} matched until ${name} — that leaves none. Loosen ${name}.`
+      }
+      rows = next
+    }
+    const omit = omitIdsForPlan(excluded)
+    if (rows.every((c) => omit.has(c.id))) {
+      return skipLogged
+        ? `All ${rows.length} matching contact${rows.length === 1 ? ' is' : 's are'} already visited or logged. Turn off “Skip logged visits” to include them.`
+        : `All ${rows.length} matching contact${rows.length === 1 ? ' was' : 's were'} removed from this plan. Tap “Restore removed” to bring them back.`
+    }
+    return 'No contacts match these filters.'
+  }
+
   const run = async (overrides?: { reuseLast?: boolean; excluded?: string[]; quiet?: boolean }) => {
     const quiet = Boolean(overrides?.quiet || overrides?.reuseLast)
     if (working && !quiet) return
@@ -456,32 +499,38 @@ export function TripScreen() {
       // Re-planning after dropping a stop must not ask for the device's
       // position again, or re-order the day around a slightly different fix.
       const reuse = overrides?.reuseLast ? lastRun : null
-      let origin = reuse?.origin ?? (await resolveOrigin())
+      // Always honor Start from (Home / My location / Place) — never replace it
+      // with a state centroid. Filters only change where the mile radius is measured.
+      const origin = reuse?.origin ?? (await resolveOrigin())
 
       const omit = omitIdsForPlan(excludedNow)
       // Road trips search the wider library along the highway; area plans use filters.
       const poolBase = planMode === 'road' ? contacts : scoped
       const pool = poolBase.filter((c) => !omit.has(c.id))
       if (pool.length === 0 && planMode !== 'road') {
-        throw new TripPlanError(
-          skipLogged
-            ? 'No contacts left — everyone matching these filters is already logged as visited. Turn off “Skip logged visits” or widen the area.'
-            : 'No contacts match these filters.',
-        )
+        throw new TripPlanError(explainEmptyScope())
       }
 
-      // State / city / area selected + start is Home/My location → center the
-      // day on that territory (Maryland + 150 mi), not “can home reach MD?”.
-      // Explicit Place start keeps the pin they typed/tapped. Road A→B unchanged.
-      if (planMode !== 'road' && !reuse && (startMode === 'home' || startMode === 'device')) {
+      // Radius center: selected state/city/area when set (so MD + 150 mi works from
+      // an NJ home). Route still begins at `origin` (Home when they picked Home).
+      let radiusFrom: { lat: number; lng: number } | undefined
+      if (planMode !== 'road' && (filterState || filterCity || filterArea)) {
         const scopeOrigin = await resolveTripScopeOrigin({
           contacts: pool,
           filterState,
           filterCity,
           filterArea,
         })
-        if (scopeOrigin) origin = scopeOrigin
+        if (scopeOrigin) radiusFrom = scopeOrigin.point
       }
+
+      // A chosen city or area IS the territory: every shop in it belongs on the
+      // plan, even if the mile slider is smaller than the town/region. The
+      // radius still bounds state-only and unfiltered plans.
+      const scopeIsTerritory = planMode !== 'road' && Boolean(filterCity.trim() || filterArea.trim())
+      const effectiveRadius = scopeIsTerritory
+        ? Math.max(options.radiusMiles, TERRITORY_RADIUS_MILES)
+        : options.radiusMiles
 
       // Road trips end at each destination leg — ignore the day-plan "Ends at" box.
       const end = planMode === 'road'
@@ -568,13 +617,14 @@ export function TripScreen() {
           dayCount: itineraryDays,
           stopsPerDay: options.maxStops,
           options: {
-            radiusMiles: options.radiusMiles,
+            radiusMiles: effectiveRadius,
             minutesPerStop: options.minutesPerStop,
             priority: options.priority,
           },
           filterState,
           filterCity,
           filterArea,
+          radiusFrom,
           onProgress: (day, total, p) => {
             setItineraryDayProgress({ day, total })
             setProgress(p)
@@ -593,7 +643,15 @@ export function TripScreen() {
         return
       }
 
-      const result = await planTrip(pool, origin, end, options, setProgress, controller.signal)
+      const result = await planTrip(
+        pool,
+        origin,
+        end,
+        { ...options, radiusMiles: effectiveRadius },
+        setProgress,
+        controller.signal,
+        radiusFrom,
+      )
       setPlan(result)
       setSetupOpen(false)
       saveLastTripScope({
@@ -675,10 +733,31 @@ export function TripScreen() {
     }
   }
 
-  const remainingInScope = scoped.filter((c) => {
-    if (!skipLogged) return true
-    return !loggedVisited.has(c.id) && !c.visited
-  }).length
+  const remainingInScope = useMemo(() => {
+    const omit = omitIdsForPlan(excluded)
+    return scoped.filter((c) => !omit.has(c.id)).length
+    // omitIdsForPlan reads these; listing them keeps the count live.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scoped, excluded, skipLogged, loggedVisited, contacts, filterType, options.priority])
+
+  /** Live "how many shops will the planner see" line under the filters. */
+  const scopeSummary = useMemo(() => {
+    const total = scoped.length
+    const open = remainingInScope
+    const hidden = total - open
+    if (total === 0) {
+      return { open: 0, text: explainEmptyScope() }
+    }
+    const parts = [`${total} contact${total === 1 ? '' : 's'} match`]
+    if (hidden > 0) {
+      parts.push(skipLogged
+        ? `${hidden} skipped as already visited → ${open} to plan`
+        : `${hidden} removed from this plan`)
+    }
+    if (open === 0 && skipLogged) parts.push('turn off “Skip logged visits” to include them')
+    return { open, text: parts.join(' · ') }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scoped, remainingInScope, skipLogged])
 
   const highlightIds = useMemo(() => {
     const ids = new Set<string>()
@@ -688,11 +767,17 @@ export function TripScreen() {
   }, [plan, savedItinerary])
 
   const dayRoutes: TripMapDayRoute[] = useMemo(() => {
+    const startPoint = savedItinerary?.originPoint
+      ?? lastRun?.origin.point
+      ?? home.point
+      ?? plan?.origin.point
     if (savedItinerary?.days.length) {
       return savedItinerary.days.map((d) => ({
         dayIndex: d.dayIndex,
         label: d.title || `Day ${d.dayIndex}`,
         contactIds: d.stops.map((s) => s.contactId),
+        // Only Day 1 draws the leg out of Home / Start.
+        fromPoint: d.dayIndex === 1 ? startPoint : undefined,
       }))
     }
     if (plan?.stops.length) {
@@ -700,10 +785,11 @@ export function TripScreen() {
         dayIndex: 1,
         label: 'Today',
         contactIds: plan.stops.map((s) => s.contact.id),
+        fromPoint: startPoint,
       }]
     }
     return []
-  }, [savedItinerary, plan])
+  }, [savedItinerary, plan, lastRun, home.point])
 
   const placeLabel = (pick: TripMapPick) => (
     pick.address ? `${pick.label} · ${pick.address}` : pick.label
@@ -1089,14 +1175,32 @@ export function TripScreen() {
                   <option value="">All states</option>
                   {states.map((s) => <option key={s} value={s}>{s}</option>)}
                 </select>
-                <select
+                {/* Type a city or pick one — matching ignores case/spacing. */}
+                <input
                   value={filterCity}
                   onChange={(e) => setFilterCity(e.target.value)}
-                  style={{ ...dropdownStyle(!!filterCity), flex: 1.3, minWidth: 0 }}
-                >
-                  <option value="">All cities</option>
-                  {cities.map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
+                  list="trip-city-options"
+                  placeholder="All cities — type or pick"
+                  aria-label="City"
+                  autoComplete="off"
+                  style={{ ...dropdownStyle(!!filterCity), flex: 1.3, minWidth: 0, appearance: 'none' }}
+                />
+                <datalist id="trip-city-options">
+                  {cities.map((c) => <option key={c} value={c} />)}
+                </datalist>
+                {filterCity && (
+                  <button
+                    type="button"
+                    onClick={() => setFilterCity('')}
+                    aria-label="Clear city"
+                    style={{
+                      border: '1px solid var(--border2)', background: 'var(--bg3)', color: 'var(--text2)',
+                      borderRadius: 10, padding: '0 10px', cursor: 'pointer', fontWeight: 700,
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
                 <select
@@ -1133,6 +1237,9 @@ export function TripScreen() {
                   <option value={3}>3★ and up</option>
                   <option value={4}>4★ only</option>
                 </select>
+              </div>
+              <div style={{ fontSize: 11.5, color: scopeSummary.open === 0 ? 'var(--danger, #ff453a)' : 'var(--text3)', marginTop: 6, lineHeight: 1.45, fontWeight: 600 }}>
+                {scopeSummary.text}
               </div>
             </Group>
 
@@ -1179,7 +1286,12 @@ export function TripScreen() {
                     onChange={setItineraryDays}
                   />
                   <div style={{ fontSize: 11.5, color: 'var(--text3)', lineHeight: 1.45, marginTop: 2 }}>
-                    {emptyItineraryHint(progressStats, options.maxStops, itineraryDays)
+                    {emptyItineraryHint(
+                      progressStats ? remainingInScope : null,
+                      options.maxStops,
+                      itineraryDays,
+                      skipLogged,
+                    )
                       || 'Each day works a new cluster so you don’t repeat shops.'}
                   </div>
                 </>
@@ -1322,9 +1434,12 @@ export function TripScreen() {
                     format={(v) => `${v} mi`}
                     onChange={(radiusMiles) => setOptions((o) => ({ ...o, radiusMiles }))}
                   />
-                  {describeTripScope(filterState, filterCity, filterArea) && (startMode === 'home' || startMode === 'device') && (
+                  {describeTripScope(filterState, filterCity, filterArea) && (
                     <div style={{ fontSize: 11.5, color: 'var(--text3)', lineHeight: 1.45, marginTop: -4 }}>
-                      State/area is selected — radius is measured inside that territory, not from home.
+                      {(filterCity.trim() || filterArea.trim())
+                        ? `Every shop in ${describeTripScope(filterState, filterCity, filterArea)} is included`
+                        : 'Radius is measured from the selected state'}
+                      . The route still starts from {startMode === 'home' ? 'Home' : startMode === 'device' ? 'your location' : 'your start place'}.
                     </div>
                   )}
                 </>

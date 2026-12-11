@@ -2,6 +2,7 @@ import type { Contact } from '../types/contact'
 import type { TerritoryProgress, TripItinerary, TripLog, TripStopSnapshot } from '../types/trip'
 import type { TripPlan } from './tripPlanner'
 import { normalizeStateValue } from './usStates'
+import { sameArea, sameCity } from './tripText'
 
 export function localDayKey(date = new Date()): string {
   const y = date.getFullYear()
@@ -80,9 +81,9 @@ export function loggedVisitedIds(
       }
       if (city) {
         const stopCity = (stop?.city || '').trim()
-        if (stopCity !== city && log.filterCity !== city) continue
+        if (!sameCity(stopCity, city) && !sameCity(log.filterCity, city)) continue
       }
-      if (area && log.filterArea && log.filterArea !== area) continue
+      if (area && log.filterArea && !sameArea(log.filterArea, area)) continue
       ids.add(id)
     }
   }
@@ -112,8 +113,8 @@ export function territoryProgress(
 
   const inScopeContacts = contacts.filter((c) => {
     if (state && normalizeStateValue(c.state) !== state) return false
-    if (scope.city && c.city !== scope.city) return false
-    if (scope.area && c.area !== scope.area) return false
+    if (!sameCity(c.city, scope.city)) return false
+    if (!sameArea(c.area, scope.area)) return false
     return Boolean(c.address || c.city || c.zip)
   })
 
@@ -131,7 +132,7 @@ export function territoryProgress(
           if (ls && ls !== state) return false
           if (!ls && !log.planned.some((s) => normalizeStateValue(s.state) === state)) return false
         }
-        if (scope.city && log.filterCity && log.filterCity !== scope.city) return false
+        if (scope.city && log.filterCity && !sameCity(log.filterCity, scope.city)) return false
         return true
       })
       .map((log) => log.day),
@@ -168,14 +169,26 @@ export function itineraryLabel(input: {
   return `${area} · ${input.dayCount}-day itinerary`
 }
 
-export function emptyItineraryHint(progress: TerritoryProgress | null, stopsPerDay: number, dayCount: number): string {
-  if (!progress) return ''
+/**
+ * Hint under "How many days". `remaining` must already honour the user's
+ * "Skip logged visits" toggle — counting visited shops as gone while that
+ * toggle is off told people "everything is visited" for a full territory.
+ */
+export function emptyItineraryHint(
+  remaining: number | null,
+  stopsPerDay: number,
+  dayCount: number,
+  skipLogged: boolean,
+): string {
+  if (remaining === null) return ''
   const needed = stopsPerDay * dayCount
-  if (progress.remaining >= needed) {
-    return `${progress.remaining} stops still open in this area — enough for ${dayCount} day${dayCount === 1 ? '' : 's'} of ${stopsPerDay}.`
+  if (remaining >= needed) {
+    return `${remaining} stops ${skipLogged ? 'still open' : 'match'} in this area — enough for ${dayCount} day${dayCount === 1 ? '' : 's'} of ${stopsPerDay}.`
   }
-  if (progress.remaining === 0) {
-    return 'Every contact in this area is already logged as visited. Widen the filter or clear trip history.'
+  if (remaining === 0) {
+    return skipLogged
+      ? 'Every contact here is already visited or logged. Turn off “Skip logged visits” to include them, or widen the filter.'
+      : 'No contacts match these filters.'
   }
-  return `Only ${progress.remaining} stops left here — the itinerary will fill what it can.`
+  return `Only ${remaining} stop${remaining === 1 ? '' : 's'} ${skipLogged ? 'left' : 'match'} here — the itinerary will fill what it can.`
 }

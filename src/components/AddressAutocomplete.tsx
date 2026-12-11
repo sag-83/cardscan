@@ -73,6 +73,9 @@ export function AddressAutocomplete({
 
   useEffect(() => {
     const query = value.trim()
+    // Text moved away from the picked label → forget the pick, so typing the
+    // same town again later still searches.
+    if (chosenRef.current !== null && chosenRef.current !== query) chosenRef.current = null
     if (locked || chosenRef.current === query || query.length < MIN_CHARS) {
       setItems([])
       setLoading(false)

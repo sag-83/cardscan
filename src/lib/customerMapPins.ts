@@ -228,11 +228,17 @@ export async function resolveCustomerMapPins(
     for (const c of list) {
       done++
       onProgress?.(done, total, pinLabel(c))
-      if (!point) continue
+      let contactPoint = point
+      // City lookup failed (misspelt / tiny town) — try the ZIP so the shop
+      // still lands on the map instead of silently vanishing.
+      if (!contactPoint && key.startsWith('city:') && (c.zip ?? '').trim()) {
+        contactPoint = await geocodePostalCode((c.zip ?? '').trim())
+      }
+      if (!contactPoint) continue
       // Don't overwrite an exact pin with a city centroid.
       const existing = byId.get(c.id)
       if (existing && !existing.approximate) continue
-      byId.set(c.id, toPin(c, point, true))
+      byId.set(c.id, toPin(c, contactPoint, true))
     }
 
     // Paint early — otherwise 700+ contacts look "stuck" until every city resolves.
@@ -269,6 +275,28 @@ export async function resolveCustomerMapPins(
   savePinCache(pinCache)
   publish()
   return [...byId.values()]
+}
+
+/**
+ * Place one contact right now (map search tapped a shop that isn't pinned
+ * yet). Street first, then ZIP / city.
+ */
+export async function resolveSinglePin(
+  c: Contact,
+  signal?: AbortSignal,
+): Promise<CustomerMapPin | null> {
+  if (!hasMappableLocation(c)) return null
+  const cached = pinCache.get(cacheKey(c))
+  if (cached?.exact) return toPin(c, cached, false)
+  const street = await refineStreetPin(c, signal)
+  if (street) {
+    savePinCache(pinCache)
+    return toPin(c, street.point, !street.exact)
+  }
+  if (signal?.aborted) return null
+  const loose = await geocodeContactLocation(c)
+  if (!loose) return null
+  return toPin(c, loose.point, loose.approximate)
 }
 
 /** Street-level (or last refined) coords from the map pin cache — preferred for routing. */

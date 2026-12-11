@@ -22,8 +22,10 @@ import { geocodePlace } from '../lib/geocode'
 import {
   googleMapsSearchUrl,
   resolveCustomerMapPins,
+  resolveSinglePin,
   type CustomerMapPin,
 } from '../lib/customerMapPins'
+import { contactSearchScore } from '../lib/tripText'
 import {
   buildBoundaryLayers,
   type BoundaryFilter,
@@ -49,6 +51,8 @@ export interface TripMapDayRoute {
   dayIndex: number
   label: string
   contactIds: string[]
+  /** Where this day physically leaves from (Home on Day 1). Drawn before stop 1. */
+  fromPoint?: { lat: number; lng: number }
 }
 
 export interface TripMapPick {
@@ -165,32 +169,43 @@ export function TripMapPanel({
   const [query, setQuery] = useState('')
   const detailContactId = useStore((s) => s.detailContactId)
 
-  // Only re-resolve when the contact set actually changes — not on every
+  // Re-resolve when the contact set or anyone's address changes — not on every
   // store tick (visited flags, etc.) which would abort mid-geocode forever.
-  const contactKey = useMemo(
-    () => `${contacts.length}:${contacts[0]?.id ?? ''}:${contacts[contacts.length - 1]?.id ?? ''}`,
-    [contacts],
+  // (Length + first/last id missed edits and new cards added mid-list.)
+  const contactKey = useMemo(() => {
+    let h = 0
+    for (const c of contacts) {
+      const s = `${c.id}|${c.address ?? ''}|${c.city ?? ''}|${c.state ?? ''}|${c.zip ?? ''}`
+      for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0
+    }
+    return `${contacts.length}:${h}`
+  }, [contacts])
+
+  // Search never hides pins — it lists matches to jump to. Only the
+  // Customer / Non-customer chip filters what's drawn.
+  const visible = useMemo(
+    () => (filter === 'all' ? pins : pins.filter((p) => p.kind === filter)),
+    [pins, filter],
   )
 
-  const visible = useMemo(() => {
-    let list = filter === 'all' ? pins : pins.filter((p) => p.kind === filter)
-    const q = query.trim().toLowerCase()
-    if (q) {
-      list = list.filter((p) => (
-        p.label.toLowerCase().includes(q)
-        || p.address.toLowerCase().includes(q)
-        || p.city.toLowerCase().includes(q)
-        || p.state.toLowerCase().includes(q)
-      ))
-    }
-    return list
-  }, [pins, filter, query])
+  const pinById = useMemo(() => new Map(pins.map((p) => [p.contactId, p])), [pins])
 
+  /** Every contact is searchable — placed on the map yet or not. */
   const searchHits = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = query.trim()
     if (q.length < 2) return []
-    return visible.slice(0, 8)
-  }, [query, visible])
+    return contacts
+      .map((contact) => ({ contact, score: contactSearchScore(q, contact) }))
+      .filter((row) => row.score > 0)
+      .sort((a, b) => b.score - a.score
+        || (a.contact.company || a.contact.name || '').localeCompare(b.contact.company || b.contact.name || ''))
+      .slice(0, 8)
+      .map((row) => row.contact)
+  }, [query, contacts])
+
+  const [searchBusy, setSearchBusy] = useState('')
+  const [searchNote, setSearchNote] = useState('')
+  useEffect(() => { setSearchNote('') }, [query])
 
   const counts = useMemo(() => {
     let customer = 0
@@ -448,6 +463,11 @@ export function TripMapPanel({
     for (const day of dayRoutes) {
       const color = TRIP_DAY_COLORS[(day.dayIndex - 1) % TRIP_DAY_COLORS.length]
       const pts: L.LatLngExpression[] = []
+      // Day 1: include Home / Start so the trail visibly leaves from there.
+      if (day.fromPoint) {
+        pts.push([day.fromPoint.lat, day.fromPoint.lng])
+        routeBounds.extend([day.fromPoint.lat, day.fromPoint.lng])
+      }
       for (const id of day.contactIds) {
         const pin = byId.get(id)
         if (!pin) continue
@@ -456,9 +476,12 @@ export function TripMapPanel({
       }
       if (!pts.length) continue
 
+      const stopPts = day.fromPoint ? pts.slice(1) : pts
+
       // Dashed link from yesterday's last stop → today's first (whole trip connected).
-      if (prevDayLast && pts[0]) {
-        L.polyline([prevDayLast, pts[0]], {
+      // Skip when today already draws from an explicit start (Home) at pts[0].
+      if (prevDayLast && stopPts[0] && !day.fromPoint) {
+        L.polyline([prevDayLast, stopPts[0]], {
           color: '#8e8e93',
           weight: 3,
           opacity: 0.55,
@@ -480,8 +503,9 @@ export function TripMapPanel({
         drew = true
       }
 
-      const first = pts[0] as [number, number]
-      L.marker(first, {
+      // D# sits on the first shop stop (not on the home icon).
+      const firstStop = (stopPts[0] ?? pts[0]) as [number, number]
+      L.marker(firstStop, {
         interactive: false,
         icon: L.divIcon({
           className: '',
@@ -651,7 +675,52 @@ export function TripMapPanel({
       return pin
     })
     // Don't dump the name into search — that filtered the map and looked broken.
-    mapRef.current?.flyTo([pin.point.lat, pin.point.lng], 12, { duration: 0.6 })
+    mapRef.current?.flyTo([pin.point.lat, pin.point.lng], 14, { duration: 0.6 })
+  }
+
+  /** Search hit tapped: fly to its pin, placing it first if it isn't on the map yet. */
+  const openSearchHit = async (contact: Contact) => {
+    const existing = pinById.get(contact.id)
+    if (existing) {
+      if (filter !== 'all' && existing.kind !== filter) onFilterChange('all')
+      setSelected(existing)
+      mapRef.current?.flyTo([existing.point.lat, existing.point.lng], 14, { duration: 0.6 })
+      setQuery('')
+      return
+    }
+    setSearchBusy(contact.id)
+    try {
+      const pin = await resolveSinglePin(contact)
+      if (!pin) {
+        setSearchNote(`Couldn't find ${contact.company || contact.name || 'this card'}'s address on the map — check the street, city and ZIP on the card.`)
+        return
+      }
+      setPins((prev) => [...prev.filter((p) => p.contactId !== pin.contactId), pin])
+      if (filter !== 'all' && pin.kind !== filter) onFilterChange('all')
+      setSelected(pin)
+      mapRef.current?.flyTo([pin.point.lat, pin.point.lng], 14, { duration: 0.6 })
+      setQuery('')
+    } finally {
+      setSearchBusy('')
+    }
+  }
+
+  /** "Go to Honesdale" — any town / address, even with no saved shop there. */
+  const goToPlace = async () => {
+    const q = query.trim()
+    if (q.length < 2) return
+    setSearchBusy('__place__')
+    try {
+      const point = await geocodePlace(q)
+      if (!point) {
+        setSearchNote(`No place called “${q}” found. Try adding the state, e.g. “${q}, PA”.`)
+        return
+      }
+      mapRef.current?.flyTo([point.lat, point.lng], 12, { duration: 0.6 })
+      setSearchNote('')
+    } finally {
+      setSearchBusy('')
+    }
   }
 
   const shellStyle: CSSProperties = expanded
@@ -675,7 +744,7 @@ export function TripMapPanel({
     ? (progress ? `Placing… ${progress.done}/${progress.total}` : 'Placing pins…')
     : refining
       ? `Refining ${counts.exact}/${counts.all}`
-      : `${visible.length}${query.trim() ? ` match` : ''} · tap pin`
+      : `${visible.length} pins · tap pin`
 
   return (
     <div style={shellStyle}>
@@ -828,31 +897,61 @@ export function TripMapPanel({
               </button>
             )}
           </div>
-          {searchHits.length > 0 && query.trim().length >= 2 && (
+          {query.trim().length >= 2 && (
             <div style={{
               marginTop: 4, borderRadius: 12, overflow: 'hidden',
               background: 'var(--bg2)', border: '1px solid var(--border)',
               boxShadow: '0 12px 28px rgba(0,0,0,0.35)',
-              maxHeight: compact ? 160 : 220, overflowY: 'auto',
+              maxHeight: compact ? 200 : 280, overflowY: 'auto',
             }}>
-              {searchHits.map((pin) => (
-                <button
-                  key={pin.id}
-                  type="button"
-                  onClick={() => focusPin(pin)}
-                  style={{
-                    display: 'block', width: '100%', textAlign: 'left',
-                    padding: '9px 11px', border: 'none', borderBottom: '1px solid var(--border2)',
-                    background: 'transparent', cursor: 'pointer', color: 'var(--text)',
-                  }}
-                >
-                  <div style={{ fontSize: 12.5, fontWeight: 750 }}>{pin.label}</div>
-                  <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>
-                    {pin.kind === 'customer' ? 'Customer' : 'Non-customer'}
-                    {pin.city ? ` · ${pin.city}${pin.state ? `, ${pin.state}` : ''}` : ''}
-                  </div>
-                </button>
-              ))}
+              {searchHits.map((contact) => {
+                const pin = pinById.get(contact.id)
+                const where = [contact.city, contact.state].filter(Boolean).join(', ')
+                return (
+                  <button
+                    key={contact.id}
+                    type="button"
+                    disabled={Boolean(searchBusy)}
+                    onClick={() => void openSearchHit(contact)}
+                    style={{
+                      display: 'block', width: '100%', textAlign: 'left',
+                      padding: '9px 11px', border: 'none', borderBottom: '1px solid var(--border2)',
+                      background: 'transparent', cursor: 'pointer', color: 'var(--text)',
+                    }}
+                  >
+                    <div style={{ fontSize: 12.5, fontWeight: 750, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {(contact.company || contact.name || 'Contact').trim()}
+                      {searchBusy === contact.id && <Loader2 className="size-3 animate-spin" aria-hidden />}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>
+                      {contact.is_customer ? 'Customer' : 'Non-customer'}
+                      {where ? ` · ${where}` : ''}
+                      {!pin ? ' · not on map yet — tap to place' : ''}
+                    </div>
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                disabled={Boolean(searchBusy)}
+                onClick={() => void goToPlace()}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 6, width: '100%', textAlign: 'left',
+                  padding: '9px 11px', border: 'none',
+                  background: 'transparent', cursor: 'pointer', color: 'var(--accent)',
+                  fontSize: 12.5, fontWeight: 750,
+                }}
+              >
+                {searchBusy === '__place__'
+                  ? <Loader2 className="size-3.5 animate-spin" aria-hidden />
+                  : <MapPin className="size-3.5" aria-hidden />}
+                Go to “{query.trim()}” on the map
+              </button>
+              {(searchNote || searchHits.length === 0) && (
+                <div style={{ padding: '0 11px 9px', fontSize: 11, color: 'var(--text3)', lineHeight: 1.4 }}>
+                  {searchNote || 'No saved shop matches — you can still jump to the town.'}
+                </div>
+              )}
             </div>
           )}
         </div>

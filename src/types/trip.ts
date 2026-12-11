@@ -46,6 +46,8 @@ export interface TripItinerary {
   dayCount: number
   stopsPerDay: number
   originLabel: string
+  /** Lat/lng for Start (Home) — map draws Day 1 leaving from here. */
+  originPoint?: { lat: number; lng: number }
   endLabel: string
   filterState: string
   filterCity: string

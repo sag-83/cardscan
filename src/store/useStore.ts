@@ -5,6 +5,7 @@ import type { CallLog } from '../types/call'
 import { SavedInvoice } from '../types/invoice'
 import type { ChargeInvoice, ChargePayment } from '../types/chargeAccount'
 import type { TripItinerary, TripLog } from '../types/trip'
+import { EMPTY_STATUS_LIST, type CustomStatusList } from '../types/status'
 import { mergeTripLogs } from '../lib/tripHistory'
 import { dedupeContacts, normalizeContact, sortContactsAlphabetically } from '../lib/utils'
 import { IS_DEMO_MODE } from '../lib/demo'
@@ -29,6 +30,10 @@ interface AppState {
   updateContact: (id: string, updates: Partial<Contact>) => void
   deleteContact: (id: string) => void
   setContacts: (contacts: Contact[]) => void
+
+  // ─── Custom statuses (user-added toggles under "Status") ────────
+  customStatusList: CustomStatusList
+  setCustomStatusList: (list: CustomStatusList) => void
 
   // ─── Cold-call log ───────────────────────────────────────────────
   callLogs: CallLog[]
@@ -168,6 +173,9 @@ export const useStore = create<AppState>()(
           if (s.contacts === contacts) return s
           return { contacts: sortContactsAlphabetically(dedupeContacts(contacts)) }
         }),
+
+      customStatusList: EMPTY_STATUS_LIST,
+      setCustomStatusList: (customStatusList) => set({ customStatusList }),
 
       callLogs: [],
 
@@ -359,6 +367,7 @@ export const useStore = create<AppState>()(
       // stripped later, only when a real persist flush runs.
       partialize: (s) => ({
         contacts: s.contacts,
+        customStatusList: s.customStatusList,
         callLogs: s.callLogs,
         tripLogs: s.tripLogs,
         savedItinerary: s.savedItinerary,

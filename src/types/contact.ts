@@ -47,6 +47,8 @@ export interface Contact {
   visited: boolean
   is_customer: boolean
   is_old_customer: boolean
+  /** Ids of user-defined statuses switched on for this card (see CustomStatus). */
+  custom_statuses?: string[]
   followup_at?: string
   followup_note?: string
   created_at: string

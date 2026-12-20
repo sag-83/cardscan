@@ -37,6 +37,7 @@ import { IS_DEMO_MODE } from '../lib/demo'
 import { useIsDesktop } from '../hooks/useIsDesktop'
 import { SocialMediaPicker } from './SocialMediaPicker'
 import { CardPhotoLightbox, CardPhotoZoomHint } from './CardPhotoLightbox'
+import { CustomStatusRows } from './CustomStatusRows'
 import type { Contact } from '../types/contact'
 
 export const DETAIL_PANEL_WIDTH = 440
@@ -432,6 +433,7 @@ export function ContactDetail() {
           active={!!c.is_old_customer} activeColor="var(--chip-warning-fg)"
           onToggle={handleToggleOldCustomer}
         />
+        <CustomStatusRows contact={c} />
         <FollowupDetailRow contact={c} onOpen={() => setFollowupContactId(c.id)} />
       </Section>
 

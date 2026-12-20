@@ -46,6 +46,8 @@ export function contactMatchesFilters(
   if (type === 'customer' && !c.is_customer) return false
   if (type === 'goods_shown' && !c.visited) return false
   if (type === 'old_customer' && !c.is_old_customer) return false
+  // User-added statuses: type = "custom:<status id>".
+  if (type.startsWith('custom:') && !(c.custom_statuses ?? []).includes(type.slice(7))) return false
 
   if (query) {
     const q = query.toLowerCase()
@@ -113,6 +115,11 @@ export function buildContactFilterFacets(
     customerCount: forType.filter((c) => c.is_customer).length,
     goodsShownCount: forType.filter((c) => c.visited).length,
     oldCustomerCount: forType.filter((c) => c.is_old_customer).length,
+    /** Cards per custom status id (for "custom:<id>" type options). */
+    customStatusCounts: forType.reduce((m, c) => {
+      for (const id of c.custom_statuses ?? []) m.set(id, (m.get(id) ?? 0) + 1)
+      return m
+    }, new Map<string, number>()),
     states: [...stateCounts.keys()].sort(),
     cities: [...cityCounts.keys()].sort(),
     areas: [...areaCounts.keys()].sort(),

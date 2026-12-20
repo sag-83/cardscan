@@ -1,4 +1,5 @@
 import { memo, useRef, useState, useMemo, useEffect, type CSSProperties } from 'react'
+import { useCustomStatuses } from '../../lib/customStatuses'
 import {
   ArrowUpRight,
   Bell,
@@ -54,6 +55,13 @@ export function ContactsScreen() {
   const [filterCity, setFilterCity] = useState('')
   const [filterArea, setFilterArea] = useState('')
   const [filterType, setFilterType] = useState('')
+  const customStatuses = useCustomStatuses()
+  // A deleted custom status can't stay selected as a filter.
+  useEffect(() => {
+    if (filterType.startsWith('custom:') && !customStatuses.some((st) => `custom:${st.id}` === filterType)) {
+      setFilterType('')
+    }
+  }, [customStatuses, filterType])
 
   const [nearMeActive, setNearMeActive] = useState(false)
   const [nearMeLoading, setNearMeLoading] = useState(false)
@@ -123,6 +131,7 @@ export function ContactsScreen() {
     customerCount,
     goodsShownCount,
     oldCustomerCount,
+    customStatusCounts,
   } = useMemo(
     () => buildContactFilterFacets(contacts, filterDims),
     [contacts, filterDims],
@@ -272,6 +281,9 @@ export function ContactsScreen() {
             <option value="customer">Customer ({customerCount})</option>
             <option value="goods_shown">Goods shown ({goodsShownCount})</option>
             <option value="old_customer">Old customer ({oldCustomerCount})</option>
+            {customStatuses.map((st) => (
+              <option key={st.id} value={`custom:${st.id}`}>{st.label} ({customStatusCounts.get(st.id) ?? 0})</option>
+            ))}
           </select>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -410,6 +422,7 @@ const ContactRow = memo(function ContactRow({ contact: c, isLastAdded, selected,
   onMenu: (id: string) => void
   onShareError: (message: string) => void
 }) {
+  const customStatuses = useCustomStatuses()
   const [swipeOffset, setSwipeOffset] = useState(0)
   const [openSide, setOpenSide] = useState<'none' | 'left' | 'right'>('none')
   const startRef = useRef<{ x: number; y: number; swiping: boolean; baseOffset: number } | null>(null)
@@ -758,6 +771,18 @@ const ContactRow = memo(function ContactRow({ contact: c, isLastAdded, selected,
               Old customer
             </div>
           )}
+          {customStatuses
+            .filter((st) => (c.custom_statuses ?? []).includes(st.id))
+            .map((st) => (
+              <div key={st.id} style={{
+                display: 'inline-flex', alignItems: 'center', gap: 3,
+                padding: '3px 8px', borderRadius: 999,
+                background: `color-mix(in srgb, ${st.color} 18%, transparent)`, color: st.color,
+                fontSize: 11, fontWeight: 700,
+              }}>
+                {st.label}
+              </div>
+            ))}
           {c.followup_at && (() => {
             const isOverdue = new Date(c.followup_at!) < new Date()
             return (

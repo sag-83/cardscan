@@ -231,6 +231,7 @@ export function mergeContact(existing: Contact, incoming: Contact): Contact {
     visited: base.visited || other.visited,
     is_customer: base.is_customer || other.is_customer,
     is_old_customer: base.is_old_customer || other.is_old_customer,
+    custom_statuses: mergeUniqueStrings(base.custom_statuses ?? [], other.custom_statuses ?? []),
     followup_at: base.followup_at || other.followup_at,
     followup_note: base.followup_note || other.followup_note,
     scanned_at: base.scanned_at || other.scanned_at,
@@ -323,6 +324,7 @@ export function blankContact(): Contact {
     visited: false,
     is_customer: false,
     is_old_customer: false,
+    custom_statuses: [],
     created_at: new Date().toISOString(),
   }
 }

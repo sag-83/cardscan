@@ -2,6 +2,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js'
 import { Contact, ContactAddress } from '../types/contact'
 import { CALL_OUTCOMES, type CallLog, type CallOutcome } from '../types/call'
 import { SavedInvoice } from '../types/invoice'
+import type { CustomStatusList } from '../types/status'
 import { normalizePaidBy } from './invoiceNormalize'
 import { normalizeTermsDays } from './invoiceTerms'
 import { contactDedupKey, findDuplicateContact, mergeContact } from './utils'
@@ -65,6 +66,15 @@ alter table contacts add column if not exists extra_emails jsonb default '[]';
 alter table contacts add column if not exists extra_phones jsonb default '[]';
 alter table contacts add column if not exists extra_addresses jsonb default '[]';
 alter table contacts add column if not exists front_thumb_url text default '';
+alter table contacts add column if not exists custom_statuses jsonb default '[]';
+
+-- Shared app settings (custom status list, synced across devices)
+create table if not exists app_settings (
+  key text primary key,
+  value jsonb not null default '{}',
+  updated_at timestamptz default now()
+);
+alter table app_settings disable row level security;
 
 -- Web push subscriptions (server sends reminders when app is closed)
 create table if not exists push_subscriptions (
@@ -319,6 +329,7 @@ export function mapContactRow(row: Record<string, unknown> | Contact): Contact {
     visited: Boolean(r.visited ?? false),
     is_customer: Boolean(r.is_customer ?? false),
     is_old_customer: Boolean(r.is_old_customer ?? false),
+    custom_statuses: asStringArray(r.custom_statuses),
     followup_at: r.followup_at ? String(r.followup_at) : undefined,
     followup_note: String(r.followup_note ?? ''),
     created_at: String(r.created_at ?? new Date().toISOString()),
@@ -362,6 +373,7 @@ function sanitizeContactForDB(contact: Contact): Record<string, unknown> {
     visited:         contact.visited ?? false,
     is_customer:     contact.is_customer ?? false,
     is_old_customer: contact.is_old_customer ?? false,
+    custom_statuses: contact.custom_statuses ?? [],
     sent_to_sheets:  contact.sent_to_sheets ?? false,
     followup_at:     contact.followup_at || null,
     followup_note:   contact.followup_note || '',
@@ -836,4 +848,50 @@ export async function uploadCardPhoto(
     console.warn('Photo upload failed:', err)
     return null
   }
+}
+
+// ─── Shared app settings (custom status list) ───────────────────────────────
+
+const STATUS_SETTINGS_KEY = 'contact_statuses'
+
+/** True when the app_settings table hasn't been created yet (run the SQL in Settings). */
+function isMissingTableError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false
+  return error.code === '42P01' || error.code === 'PGRST205'
+    || /app_settings/.test(error.message ?? '')
+}
+
+export async function fetchCustomStatusListFromDB(): Promise<CustomStatusList | null> {
+  const sb = ensureSupabaseClient()
+  if (!sb) return null
+  const { data, error } = await sb
+    .from('app_settings')
+    .select('value')
+    .eq('key', STATUS_SETTINGS_KEY)
+    .maybeSingle()
+  if (error) {
+    if (!isMissingTableError(error)) console.warn('fetchCustomStatusList:', error.message)
+    return null
+  }
+  const value = (data?.value ?? null) as Partial<CustomStatusList> | null
+  if (!value) return null
+  return {
+    statuses: Array.isArray(value.statuses) ? value.statuses : [],
+    deleted: Array.isArray(value.deleted) ? value.deleted.map(String) : [],
+    updated_at: String(value.updated_at ?? ''),
+  }
+}
+
+/** Returns false when there's no cloud, or the app_settings table is missing. */
+export async function saveCustomStatusListToDB(list: CustomStatusList): Promise<boolean> {
+  const sb = ensureSupabaseClient()
+  if (!sb) return false
+  const { error } = await sb
+    .from('app_settings')
+    .upsert({ key: STATUS_SETTINGS_KEY, value: list, updated_at: new Date().toISOString() }, { onConflict: 'key' })
+  if (error) {
+    if (!isMissingTableError(error)) console.warn('saveCustomStatusList:', error.message)
+    return false
+  }
+  return true
 }

@@ -123,6 +123,11 @@ export async function pullAndMergeFromCloud(store: CloudSyncStore): Promise<{
     syncInvoicesFromDB(),
   ])
 
+  // Shared custom-status list (separate table — failure must not block contacts).
+  void import('./customStatuses')
+    .then((m) => m.syncCustomStatusesFromCloud())
+    .catch(() => {})
+
   await reconcileInvoiceDeletions(cloudInvoices.map((i) => i.id))
 
   const localContacts = store.getContacts()

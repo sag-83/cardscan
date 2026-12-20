@@ -1,0 +1,286 @@
+import { useRef, useState } from 'react'
+import { Plus, Tag, Trash2 } from 'lucide-react'
+import { useStore } from '../store/useStore'
+import {
+  addCustomStatus,
+  contactsWithStatus,
+  deleteCustomStatus,
+  toggleContactStatus,
+  useCustomStatuses,
+} from '../lib/customStatuses'
+import { saveContactToDB } from '../lib/supabase'
+import { IS_DEMO_MODE } from '../lib/demo'
+import type { Contact } from '../types/contact'
+import type { CustomStatus } from '../types/status'
+
+const SWIPE_TO_DELETE_PX = 70
+
+/**
+ * User-added status toggles under "Status" on a card, plus "+ Add status".
+ * Each status exists on every card; deleting one removes it from all cards.
+ */
+export function CustomStatusRows({ contact }: { contact: Contact }) {
+  const statuses = useCustomStatuses()
+  const contacts = useStore((s) => s.contacts)
+  const showToast = useStore((s) => s.showToast)
+
+  const [adding, setAdding] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [addError, setAddError] = useState('')
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const onToggle = async (status: CustomStatus) => {
+    const next = toggleContactStatus(contact, status.id)
+    if (IS_DEMO_MODE) return
+    const saved = await saveContactToDB(next)
+    if (!saved) showToast('Saved on this device — Supabase backup failed, will retry later')
+  }
+
+  const submitAdd = async () => {
+    setBusy(true)
+    try {
+      const res = await addCustomStatus(draft)
+      if (!res.status) {
+        setAddError(res.error ?? 'Could not add that status.')
+        return
+      }
+      setDraft('')
+      setAddError('')
+      setAdding(false)
+      showToast(res.synced
+        ? `Added “${res.status.label}” to every card`
+        : `Added “${res.status.label}” on this device — run the latest SQL in Settings to sync it`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirmDelete = async (status: CustomStatus) => {
+    setBusy(true)
+    try {
+      const res = await deleteCustomStatus(status.id)
+      setConfirmId(null)
+      showToast(res.synced
+        ? `Deleted “${status.label}”${res.cardsUpdated ? ` from ${res.cardsUpdated} card${res.cardsUpdated === 1 ? '' : 's'}` : ''}`
+        : `Deleted “${status.label}” on this device — cloud sync failed, will retry`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      {statuses.map((status) => (
+        <StatusRow
+          key={status.id}
+          status={status}
+          active={(contact.custom_statuses ?? []).includes(status.id)}
+          usedBy={contactsWithStatus(contacts, status.id).length}
+          confirming={confirmId === status.id}
+          busy={busy}
+          onToggle={() => void onToggle(status)}
+          onAskDelete={() => setConfirmId(status.id)}
+          onCancelDelete={() => setConfirmId(null)}
+          onConfirmDelete={() => void confirmDelete(status)}
+        />
+      ))}
+
+      {adding ? (
+        <div style={{ padding: '10px 16px 12px', borderBottom: '1px solid var(--border2)' }}>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              autoFocus
+              value={draft}
+              onChange={(e) => { setDraft(e.target.value); setAddError('') }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submitAdd()
+                if (e.key === 'Escape') { setAdding(false); setDraft(''); setAddError('') }
+              }}
+              placeholder="New status, e.g. VIP or Sent catalog"
+              aria-label="New status name"
+              maxLength={40}
+              style={{
+                flex: 1, minWidth: 0, padding: '9px 11px', borderRadius: 10,
+                border: '1.5px solid var(--border)', background: 'var(--bg3)',
+                color: 'var(--text)', fontSize: 15,
+              }}
+            />
+            <button
+              type="button"
+              disabled={busy || !draft.trim()}
+              onClick={() => void submitAdd()}
+              style={smallBtn('var(--accent)', '#fff', busy || !draft.trim())}
+            >
+              Add
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAdding(false); setDraft(''); setAddError('') }}
+              style={smallBtn('var(--bg3)', 'var(--text2)', false)}
+            >
+              Cancel
+            </button>
+          </div>
+          <div style={{ fontSize: 12, marginTop: 6, color: addError ? 'var(--danger, #ff453a)' : 'var(--text3)' }}>
+            {addError || 'Shows on every card. Toggle it per card.'}
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 12, width: '100%',
+            padding: '12px 16px', border: 'none', borderBottom: '1px solid var(--border2)',
+            background: 'transparent', cursor: 'pointer', color: 'var(--accent)',
+            fontSize: 15, fontWeight: 600, textAlign: 'left',
+          }}
+        >
+          <span style={{
+            width: 32, height: 32, borderRadius: '50%', background: 'var(--bg4)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+          }}>
+            <Plus size={16} strokeWidth={2.4} />
+          </span>
+          Add status
+        </button>
+      )}
+    </>
+  )
+}
+
+function StatusRow({
+  status, active, usedBy, confirming, busy,
+  onToggle, onAskDelete, onCancelDelete, onConfirmDelete,
+}: {
+  status: CustomStatus
+  active: boolean
+  usedBy: number
+  confirming: boolean
+  busy: boolean
+  onToggle: () => void
+  onAskDelete: () => void
+  onCancelDelete: () => void
+  onConfirmDelete: () => void
+}) {
+  // Swipe right on the row → ask to delete (same as tapping the trash can).
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const swiped = useRef(false)
+  const [dragX, setDragX] = useState(0)
+
+  if (confirming) {
+    return (
+      <div style={{
+        padding: '12px 16px', borderBottom: '1px solid var(--border2)',
+        background: 'color-mix(in srgb, var(--danger, #ff453a) 10%, transparent)',
+      }}>
+        <div style={{ fontSize: 14, fontWeight: 650, color: 'var(--text)', lineHeight: 1.4 }}>
+          Delete “{status.label}”?
+        </div>
+        <div style={{ fontSize: 12.5, color: 'var(--text3)', marginTop: 2, lineHeight: 1.4 }}>
+          It will be removed from every card
+          {usedBy ? ` (${usedBy} card${usedBy === 1 ? ' has' : 's have'} it switched on)` : ''}. This can’t be undone.
+        </div>
+        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+          <button type="button" onClick={onCancelDelete} disabled={busy} style={smallBtn('var(--bg3)', 'var(--text)', busy)}>
+            No, keep it
+          </button>
+          <button type="button" onClick={onConfirmDelete} disabled={busy} style={smallBtn('var(--danger, #ff453a)', '#fff', busy)}>
+            {busy ? 'Deleting…' : 'Yes, delete'}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      onClick={() => {
+        if (swiped.current) { swiped.current = false; return }
+        onToggle()
+      }}
+      onTouchStart={(e) => {
+        const t = e.touches[0]
+        touchStart.current = { x: t.clientX, y: t.clientY }
+      }}
+      onTouchMove={(e) => {
+        const start = touchStart.current
+        if (!start) return
+        const t = e.touches[0]
+        const dx = t.clientX - start.x
+        const dy = Math.abs(t.clientY - start.y)
+        if (dy > 30) { touchStart.current = null; setDragX(0); return }
+        setDragX(Math.max(0, Math.min(dx, 110)))
+      }}
+      onTouchEnd={() => {
+        if (dragX >= SWIPE_TO_DELETE_PX) {
+          swiped.current = true
+          onAskDelete()
+        }
+        touchStart.current = null
+        setDragX(0)
+      }}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px',
+        borderBottom: '1px solid var(--border2)', cursor: 'pointer',
+        transform: dragX ? `translateX(${dragX}px)` : undefined,
+        transition: dragX ? undefined : 'transform 0.18s ease',
+        background: dragX >= SWIPE_TO_DELETE_PX ? 'color-mix(in srgb, var(--danger, #ff453a) 12%, transparent)' : undefined,
+      }}
+    >
+      <div style={{
+        width: 32, height: 32, borderRadius: '50%',
+        background: active ? status.color : 'var(--bg4)',
+        color: active ? '#fff' : 'var(--text2)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        flexShrink: 0, transition: 'background 0.2s',
+      }}>
+        <Tag size={15} strokeWidth={2} />
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{
+          fontSize: 15, fontWeight: 600, color: active ? status.color : 'var(--text)',
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        }}>
+          {status.label}
+        </div>
+        <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 1 }}>
+          Tap to toggle · swipe right or 🗑 to delete
+        </div>
+      </div>
+      <button
+        type="button"
+        aria-label={`Delete status ${status.label}`}
+        onClick={(e) => { e.stopPropagation(); onAskDelete() }}
+        style={{
+          width: 32, height: 32, borderRadius: 8, border: 'none', flexShrink: 0,
+          background: 'transparent', color: 'var(--text3)', cursor: 'pointer',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        }}
+      >
+        <Trash2 size={16} strokeWidth={2} />
+      </button>
+      <div style={{
+        width: 44, height: 26, borderRadius: 13,
+        background: active ? status.color : 'var(--bg4)',
+        position: 'relative', transition: 'background 0.2s', flexShrink: 0,
+      }}>
+        <div style={{
+          position: 'absolute', top: 3, left: active ? 21 : 3,
+          width: 20, height: 20, borderRadius: '50%',
+          background: '#fff', transition: 'left 0.2s',
+          boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
+        }} />
+      </div>
+    </div>
+  )
+}
+
+function smallBtn(bg: string, fg: string, disabled: boolean): React.CSSProperties {
+  return {
+    padding: '8px 12px', borderRadius: 10, border: 'none', background: bg, color: fg,
+    fontSize: 13.5, fontWeight: 700, cursor: disabled ? 'default' : 'pointer',
+    opacity: disabled ? 0.5 : 1, flexShrink: 0,
+  }
+}

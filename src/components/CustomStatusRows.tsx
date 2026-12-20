@@ -25,9 +25,10 @@ const BUILT_IN_STYLE: Record<BuiltInStatusKey, { color: string; icon: ReactNode 
 const BUILT_IN_ORDER: BuiltInStatusKey[] = ['visited', 'is_customer', 'is_old_customer']
 
 /**
- * Status toggles on a card (built-in + user-added) and "+ Add status".
- * Removing a status takes it off THIS card only. Adding a name that already
- * exists (any case) brings that same status back instead of a duplicate.
+ * Status rows on a card and "+ Add status".
+ * The three built-ins always show as toggles. A user-added status only shows
+ * on cards that have it, so the list doesn't grow on every card. Everything
+ * else is one tap away as a chip under "+ Add status".
  */
 export function CustomStatusRows({ contact }: { contact: Contact }) {
   const statuses = useCustomStatuses()
@@ -40,6 +41,7 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
   const [busy, setBusy] = useState(false)
   const visibleBuiltIns = useVisibleBuiltIns()
   const updateContact = useStore((s) => s.updateContact)
+  const allContacts = useStore((s) => s.contacts)
 
   const onToggleBuiltIn = async (key: BuiltInStatusKey) => {
     const next = { ...contact, [key]: !contact[key] }
@@ -80,11 +82,12 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
     }
   }
 
-  const onToggle = async (status: CustomStatus) => {
+  /** Take a user-added status off this card; it goes back to the + chips. */
+  const takeOff = async (status: CustomStatus) => {
     const next = toggleContactStatus(contact, status.id)
-    if (IS_DEMO_MODE) return
-    const saved = await saveContactToDB(next)
-    if (!saved) showToast('Saved on this device — Supabase backup failed, will retry later')
+    setConfirmId(null)
+    showToast(`Removed “${status.label}” — tap + Add status to put it back`)
+    await saveCard(next)
   }
 
   const submitAdd = async (label = draft) => {
@@ -99,21 +102,31 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
       setAddError('')
       setAdding(false)
       showToast(res.reused
-        ? `“${res.label}” is back on this card`
-        : `Added “${res.label}” — it’s on for this card and available on every card`)
+        ? `“${res.label}” added to this card`
+        : `Created “${res.label}” — other cards can add it from + Add status`)
       await saveCard(res.contact)
     } finally {
       setBusy(false)
     }
   }
 
-  /** Statuses removed from this card — offered as one-tap "add back". */
-  const removedHere = [
+  const onCard = new Set(contact.custom_statuses ?? [])
+  /** Cards using each status — most-used chips come first. */
+  const usage = new Map<string, number>()
+  for (const other of allContacts) for (const id of other.custom_statuses ?? []) usage.set(id, (usage.get(id) ?? 0) + 1)
+
+  /** One-tap chips: every status this card doesn't have yet. */
+  const available = [
     ...BUILT_IN_ORDER.filter((k) => visibleBuiltIns[k] && hiddenHere.has(k)).map((k) => BUILT_IN_STATUS_LABELS[k]),
-    ...statuses.filter((st) => hiddenHere.has(st.id)).map((st) => st.label),
+    ...statuses
+      .filter((st) => !onCard.has(st.id))
+      .sort((a, b) => (usage.get(b.id) ?? 0) - (usage.get(a.id) ?? 0) || a.label.localeCompare(b.label))
+      .map((st) => st.label),
   ]
   const draftKey = draft.trim().toLowerCase()
-  const suggestions = removedHere.filter((l) => !draftKey || l.toLowerCase().includes(draftKey))
+  const suggestions = available.filter((l) => !draftKey || l.toLowerCase().includes(draftKey))
+  const exactExists = Boolean(draftKey) && [...available, ...statuses.map((st) => st.label)]
+    .some((l) => l.toLowerCase() === draftKey)
 
   const hiddenBuiltIns = BUILT_IN_ORDER.filter((key) => !visibleBuiltIns[key])
 
@@ -135,19 +148,20 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
         />
       ))}
 
-      {statuses.filter((status) => !hiddenHere.has(status.id)).map((status) => (
+      {statuses.filter((status) => onCard.has(status.id)).map((status) => (
         <StatusRow
           key={status.id}
           label={status.label}
           color={status.color}
           icon={<Tag size={15} strokeWidth={2} />}
-          active={(contact.custom_statuses ?? []).includes(status.id)}
-          confirming={confirmId === status.id}
+          active
+          hint="Tap or 🗑 to take it off this card"
+          confirming={false}
           busy={busy}
-          onToggle={() => void onToggle(status)}
-          onAskDelete={() => setConfirmId(status.id)}
+          onToggle={() => void takeOff(status)}
+          onAskDelete={() => void takeOff(status)}
           onCancelDelete={() => setConfirmId(null)}
-          onConfirmDelete={() => void confirmRemove(status.id, status.label)}
+          onConfirmDelete={() => void takeOff(status)}
         />
       ))}
 
@@ -155,14 +169,14 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
         <div style={{ padding: '10px 16px 12px', borderBottom: '1px solid var(--border2)' }}>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
-              autoFocus
+              autoFocus={!available.length}
               value={draft}
               onChange={(e) => { setDraft(e.target.value); setAddError('') }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void submitAdd()
                 if (e.key === 'Escape') { setAdding(false); setDraft(''); setAddError('') }
               }}
-              placeholder="Status name, e.g. VIP or Old Customer"
+              placeholder={available.length ? 'Pick below, or type a new status' : 'New status, e.g. VIP'}
               aria-label="New status name"
               maxLength={40}
               style={{
@@ -177,7 +191,7 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
               onClick={() => void submitAdd()}
               style={smallBtn('var(--accent)', '#fff', busy || !draft.trim())}
             >
-              Add
+              {exactExists || !draftKey ? 'Add' : 'Create'}
             </button>
             <button
               type="button"
@@ -188,8 +202,16 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
             </button>
           </div>
           <div style={{ fontSize: 12, marginTop: 6, color: addError ? 'var(--danger, #ff453a)' : 'var(--text3)' }}>
-            {addError || 'An existing name (any capitals) brings that status back here. A new name becomes available on every card.'}
+            {addError
+              || (available.length
+                ? 'Tap one you’ve used before, or type a new name and press Add.'
+                : 'Type a name and press Add. Typing an existing name (any capitals) reuses it.')}
           </div>
+          {draftKey && !suggestions.length && !exactExists && (
+            <div style={{ fontSize: 12, marginTop: 6, color: 'var(--text3)' }}>
+              No saved status matches — Create makes “{draft.trim()}”.
+            </div>
+          )}
           {suggestions.length > 0 && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
               {suggestions.map((label) => (
@@ -199,8 +221,8 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
                   disabled={busy}
                   onClick={() => void submitAdd(label)}
                   style={{
-                    padding: '5px 10px', borderRadius: 999, border: '1px solid var(--border)',
-                    background: 'var(--bg3)', color: 'var(--text2)', fontSize: 12.5, fontWeight: 700, cursor: 'pointer',
+                    padding: '7px 12px', borderRadius: 999, border: '1px solid var(--border)',
+                    background: 'var(--bg3)', color: 'var(--text)', fontSize: 13.5, fontWeight: 700, cursor: 'pointer',
                   }}
                 >
                   + {label}
@@ -258,9 +280,10 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
 }
 
 function StatusRow({
-  label, color, icon, active, confirming, busy,
+  label, color, icon, active, confirming, busy, hint,
   onToggle, onAskDelete, onCancelDelete, onConfirmDelete,
 }: {
+  hint?: string
   label: string
   color: string
   icon: ReactNode
@@ -353,7 +376,7 @@ function StatusRow({
           {label}
         </div>
         <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 1 }}>
-          Tap to toggle · swipe right or 🗑 to remove from this card
+          {hint ?? 'Tap to toggle · swipe right or 🗑 to remove from this card'}
         </div>
       </div>
       <button

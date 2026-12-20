@@ -28,6 +28,7 @@ import {
 } from '../lib/customerMapPins'
 import { contactSearchScore } from '../lib/tripText'
 import { useLiveLocation } from '../hooks/useLiveLocation'
+import { createBaseLayers, loadBaseMapKind, saveBaseMapKind, setBaseMap, type BaseMapKind } from '../lib/mapTiles'
 import {
   buildBoundaryLayers,
   type BoundaryFilter,
@@ -148,6 +149,9 @@ export function TripMapPanel({
   const boundaryLayerRef = useRef<L.LayerGroup | null>(null)
   const homeLayerRef = useRef<L.LayerGroup | null>(null)
   const meLayerRef = useRef<L.LayerGroup | null>(null)
+  const baseLayersRef = useRef<L.TileLayer[]>([])
+  const [baseKind, setBaseKind] = useState<BaseMapKind>(loadBaseMapKind)
+  const baseKindRef = useRef(baseKind)
   const meMarkerRef = useRef<L.Marker | null>(null)
   const meCircleRef = useRef<L.Circle | null>(null)
   const followMeRef = useRef(false)
@@ -213,17 +217,27 @@ export function TripMapPanel({
   const [searchNote, setSearchNote] = useState('')
   useEffect(() => { setSearchNote('') }, [query])
 
+  // Counts come from the cards themselves — the same rule as Stats
+  // (customer = "Current Customer" on) — not from how many pins have been
+  // placed so far, which is why the map said 100 while Stats said 103.
   const counts = useMemo(() => {
     let customer = 0
     let prospect = 0
-    let exact = 0
-    for (const p of pins) {
-      if (p.kind === 'customer') customer++
+    for (const c of contacts) {
+      if (c.is_customer) customer++
       else prospect++
-      if (!p.approximate) exact++
     }
-    return { customer, prospect, all: pins.length, exact }
-  }, [pins])
+    let exact = 0
+    for (const p of pins) if (!p.approximate) exact++
+    return { customer, prospect, all: contacts.length, exact, placed: pins.length }
+  }, [contacts, pins])
+
+  /** Cards that have no pin yet (no usable address, or it couldn't be found). */
+  const unplaced = useMemo(() => {
+    const placed = new Set(pins.map((p) => p.contactId))
+    return contacts.filter((c) => !placed.has(c.id))
+  }, [contacts, pins])
+  const [showUnplaced, setShowUnplaced] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -289,10 +303,8 @@ export function TripMapPanel({
       preferCanvas: true,
     }).setView([39.5, -98.35], 4)
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap',
-    }).addTo(map)
+    baseLayersRef.current = createBaseLayers(baseKindRef.current)
+    baseLayersRef.current.forEach((layer) => layer.addTo(map))
 
     // Track gestures so pin/route redraws never yank the camera mid-pinch.
     const markInteract = () => { userInteractingRef.current = true }
@@ -809,7 +821,7 @@ export function TripMapPanel({
   const statusText = loading
     ? (progress ? `Placing… ${progress.done}/${progress.total}` : 'Placing pins…')
     : refining
-      ? `Refining ${counts.exact}/${counts.all}`
+      ? `Refining ${counts.exact}/${counts.placed}`
       : `${visible.length} pins · tap pin`
 
   return (
@@ -878,7 +890,69 @@ export function TripMapPanel({
           compact={compact}
           onClick={() => onFilterChange('prospect')}
         />
+        {!loading && unplaced.length > 0 && (
+          <FilterChip
+            active={showUnplaced}
+            label={compact ? `${unplaced.length} off map` : `${unplaced.length} not on map`}
+            color="#8e8e93"
+            compact={compact}
+            onClick={() => setShowUnplaced((v) => !v)}
+          />
+        )}
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 4, flexShrink: 0 }}>
+          {(['streets', 'satellite'] as const).map((kind) => (
+            <FilterChip
+              key={kind}
+              active={baseKind === kind}
+              label={kind === 'streets' ? 'Map' : 'Satellite'}
+              compact={compact}
+              onClick={() => {
+                if (baseKind === kind) return
+                const map = mapRef.current
+                if (map) baseLayersRef.current = setBaseMap(map, baseLayersRef.current, kind)
+                baseKindRef.current = kind
+                saveBaseMapKind(kind)
+                setBaseKind(kind)
+              }}
+            />
+          ))}
+        </div>
       </div>
+
+      {showUnplaced && unplaced.length > 0 && (
+        <div style={{
+          maxHeight: compact ? 150 : 200, overflowY: 'auto', flexShrink: 0,
+          borderBottom: '1px solid var(--border2)', background: 'var(--bg2)',
+        }}>
+          <div style={{ padding: '7px 12px', fontSize: 11.5, color: 'var(--text3)', lineHeight: 1.4 }}>
+            These cards are counted above but have no pin — their address is missing or couldn’t be found.
+            Tap one to open it and fix the street, city or ZIP.
+          </div>
+          {unplaced.map((c) => {
+            const where = [c.address, c.city, c.state, c.zip].filter(Boolean).join(', ')
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onOpenContact(c.id)}
+                style={{
+                  display: 'block', width: '100%', textAlign: 'left', padding: '8px 12px',
+                  border: 'none', borderTop: '1px solid var(--border2)', background: 'transparent',
+                  color: 'var(--text)', cursor: 'pointer',
+                }}
+              >
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                  {(c.company || c.name || 'Contact').trim()}
+                  {c.is_customer && <span style={{ color: CUSTOMER_COLOR, fontWeight: 700 }}> · Customer</span>}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>
+                  {where || 'No address on this card'}
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       <div style={{
         display: 'flex', gap: 4,

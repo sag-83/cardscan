@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { createBaseLayers, loadBaseMapKind } from '../lib/mapTiles'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { ExternalLink, Loader2, MapPin, X } from 'lucide-react'
@@ -42,17 +43,18 @@ export function CustomerMapModal({ contacts, onClose, onOpenContact }: Props) {
     return pins.filter((p) => p.kind === filter)
   }, [pins, filter])
 
+  // Same rule as Stats: count the cards, not just the pins placed so far.
   const counts = useMemo(() => {
     let customer = 0
     let prospect = 0
-    let exact = 0
-    for (const p of pins) {
-      if (p.kind === 'customer') customer++
+    for (const c of contacts) {
+      if (c.is_customer) customer++
       else prospect++
-      if (!p.approximate) exact++
     }
-    return { customer, prospect, all: pins.length, exact }
-  }, [pins])
+    let exact = 0
+    for (const p of pins) if (!p.approximate) exact++
+    return { customer, prospect, all: contacts.length, exact, placed: pins.length }
+  }, [contacts, pins])
 
   // Progressive geocode: city pins first, then street refinement.
   useEffect(() => {
@@ -109,10 +111,8 @@ export function CustomerMapModal({ contacts, onClose, onOpenContact }: Props) {
       attributionControl: true,
     }).setView([39.5, -98.35], 4)
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap',
-    }).addTo(map)
+    // Same base map (Street / Satellite) the user picked on the Trips map.
+    createBaseLayers(loadBaseMapKind()).forEach((layer) => layer.addTo(map))
 
     layerRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
@@ -193,7 +193,7 @@ export function CustomerMapModal({ contacts, onClose, onOpenContact }: Props) {
             {loading
               ? 'Placing pins…'
               : refining
-                ? `Refining addresses… ${counts.exact}/${counts.all} street-level`
+                ? `Refining addresses… ${counts.exact}/${counts.placed} street-level`
                 : `${visible.length} shown · tap a pin for the business card · green = customer`}
           </div>
         </div>
@@ -218,7 +218,7 @@ export function CustomerMapModal({ contacts, onClose, onOpenContact }: Props) {
       }}>
         <FilterChip
           active={filter === 'all'}
-          label={`All (${counts.all})`}
+          label={`All (${counts.all})${counts.all > counts.placed && !loading ? ` · ${counts.all - counts.placed} not on map` : ''}`}
           onClick={() => setFilter('all')}
         />
         <FilterChip

@@ -19,7 +19,7 @@ import {
   markContactsSentToSheets,
 } from '../../lib/export'
 import { saveContactsToDB } from '../../lib/supabase'
-import { deleteImages } from '../../lib/imageStore'
+import { deleteContactsEverywhere } from '../../lib/contactDeletion'
 import { IS_DEMO_MODE } from '../../lib/demo'
 import { CustomerMapModal } from '../CustomerMapModal'
 
@@ -107,17 +107,16 @@ export function BulkScreen() {
     }
   }
 
-  const handleDeleteSelected = () => {
+  const handleDeleteSelected = async () => {
     if (!selectedIds.length) return
-    if (!confirm(`Remove ${selectedIds.length} contact(s) from this app? Supabase backup will stay saved.`)) return
+    if (!confirm(`Delete ${selectedIds.length} contact(s)? They're removed from every device and from the Supabase backup. This can't be undone.`)) return
 
-    const imageKeys = selectedIds.flatMap((id) => [`${id}_front`, `${id}_back`])
-    selectedIds.forEach((id) => {
-      deleteContact(id)
-    })
-    deleteImages(imageKeys)
+    const picked = contacts.filter((c) => selectedIds.includes(c.id))
     clearSelected()
-    showToast('Removed locally. Supabase backup kept.')
+    const { cloudOk } = await deleteContactsEverywhere(picked)
+    showToast(cloudOk || IS_DEMO_MODE
+      ? `Deleted ${picked.length} contact${picked.length === 1 ? '' : 's'}`
+      : 'Deleted here — Supabase will be cleaned up on the next sync')
   }
 
   return (

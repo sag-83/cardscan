@@ -1,6 +1,7 @@
 import { Camera, Eye, Pencil, Trash2 } from 'lucide-react'
 import { useStore } from '../../store/useStore'
-import { deleteImages } from '../../lib/imageStore'
+import { deleteContactsEverywhere } from '../../lib/contactDeletion'
+import { IS_DEMO_MODE } from '../../lib/demo'
 
 export function ContactMenuModal() {
   const menuContactId = useStore((s) => s.menuContactId)
@@ -10,7 +11,6 @@ export function ContactMenuModal() {
   const setMenuContactId = useStore((s) => s.setMenuContactId)
   const setDetailContactId = useStore((s) => s.setDetailContactId)
   const setEditModal = useStore((s) => s.setEditModal)
-  const deleteContact = useStore((s) => s.deleteContact)
   const setPendingBackId = useStore((s) => s.setPendingBackId)
   const setTriggerBackScan = useStore((s) => s.setTriggerBackScan)
   const setActiveScreen = useStore((s) => s.setActiveScreen)
@@ -38,13 +38,12 @@ export function ContactMenuModal() {
     setTimeout(() => setTriggerBackScan(true), 160)
   }
 
-  const handleDelete = () => {
-    if (!confirm(`Remove ${contact.name || contact.company || 'this contact'} from this app? Supabase backup will stay saved.`)) return
-    deleteContact(contact.id)
-    deleteImages([`${contact.id}_front`, `${contact.id}_back`])
+  const handleDelete = async () => {
+    if (!confirm(`Delete ${contact.name || contact.company || 'this contact'}? It's removed from every device and from the Supabase backup. This can't be undone.`)) return
     close()
     setDetailContactId(null)
-    showToast('Removed locally. Supabase backup kept.')
+    const { cloudOk } = await deleteContactsEverywhere([contact])
+    showToast(cloudOk || IS_DEMO_MODE ? 'Deleted' : 'Deleted here — Supabase will be cleaned up on the next sync')
   }
 
   return (
@@ -74,7 +73,7 @@ export function ContactMenuModal() {
         <MenuBtn onClick={handleView}><Eye size={18} strokeWidth={2} aria-hidden /> View</MenuBtn>
         <MenuBtn onClick={handleEdit}><Pencil size={18} strokeWidth={2} aria-hidden /> Edit</MenuBtn>
         <MenuBtn onClick={handleScanBack}><Camera size={18} strokeWidth={2} aria-hidden /> Scan Back Side</MenuBtn>
-        <MenuBtn onClick={handleDelete} danger><Trash2 size={18} aria-hidden /> Delete</MenuBtn>
+        <MenuBtn onClick={() => void handleDelete()} danger><Trash2 size={18} aria-hidden /> Delete</MenuBtn>
       </div>
     </div>
   )

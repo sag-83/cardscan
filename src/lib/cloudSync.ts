@@ -18,6 +18,8 @@ import {
 } from './invoiceSync'
 import { stripCallDerivedFollowups, stripGenericFollowups } from './followupCleanup'
 import { dedupeContacts, mergeContact, normalizeContact } from './utils'
+import { deletedContactTest, syncDeletedContacts } from './contactDeletion'
+import { deleteContactFromDB } from './supabase'
 
 const POLL_MS = 30_000
 
@@ -118,10 +120,22 @@ export async function pullAndMergeFromCloud(store: CloudSyncStore): Promise<{
   contacts: number
   invoices: number
 }> {
-  const [cloudContacts, cloudInvoices] = await Promise.all([
+  const [rawCloudContacts, cloudInvoices, tombstones] = await Promise.all([
     syncContactsFromDB(),
     syncInvoicesFromDB(),
+    syncDeletedContacts(),
   ])
+
+  // Deleted cards (here or on another device) must not come back — not from
+  // their own row, and not from a duplicate row of the same shop.
+  const isDeleted = deletedContactTest(tombstones)
+  const cloudContacts = rawCloudContacts.filter((c) => {
+    if (!isDeleted(c)) return true
+    void deleteContactFromDB(c.id) // finish a delete that didn't reach Supabase
+    return false
+  })
+  const stillHere = store.getContacts().filter(isDeleted)
+  for (const c of stillHere) store.deleteContact(c.id)
 
   // Shared custom-status list (separate table — failure must not block contacts).
   void import('./customStatuses')
@@ -181,6 +195,11 @@ function applyContactRow(store: CloudSyncStore, row: Record<string, unknown>, ev
   }
 
   const incoming = mapContactRow(row)
+  if (deletedContactTest()(incoming)) {
+    // Another device (or a stale upload) re-sent a deleted card.
+    void deleteContactFromDB(id)
+    return
+  }
   const current = store.getContacts()
   const existing = current.find((c) => c.id === id)
   const nextContact = existing ? mergePair(existing, incoming) : incoming

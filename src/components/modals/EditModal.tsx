@@ -3,7 +3,7 @@ import { Check, Trash2, X } from 'lucide-react'
 import { useStore } from '../../store/useStore'
 import { normalizeContact } from '../../lib/utils'
 import { saveContactToDB } from '../../lib/supabase'
-import { deleteImages } from '../../lib/imageStore'
+import { deleteContactsEverywhere } from '../../lib/contactDeletion'
 import { IS_DEMO_MODE } from '../../lib/demo'
 import { Contact } from '../../types/contact'
 import { ReplaceCardPhotoButton } from '../ReplaceCardPhotoButton'
@@ -27,7 +27,6 @@ export function EditModal() {
   const setEditModal = useStore((s) => s.setEditModal)
   const addContacts = useStore((s) => s.addContacts)
   const updateContact = useStore((s) => s.updateContact)
-  const deleteContact = useStore((s) => s.deleteContact)
   const setDetailContactId = useStore((s) => s.setDetailContactId)
   const showToast = useStore((s) => s.showToast)
 
@@ -73,13 +72,12 @@ export function EditModal() {
     )
   }
 
-  const handleDelete = () => {
-    if (!confirm('Remove this contact from this app? Supabase backup will stay saved.')) return
-    deleteContact(form.id)
-    deleteImages([`${form.id}_front`, `${form.id}_back`])
+  const handleDelete = async () => {
+    if (!confirm("Delete this contact? It's removed from every device and from the Supabase backup. This can't be undone.")) return
     setEditModal(null)
     setDetailContactId(null)
-    showToast('Removed locally. Supabase backup kept.')
+    const { cloudOk } = await deleteContactsEverywhere([editModal.contact])
+    showToast(cloudOk || IS_DEMO_MODE ? 'Deleted' : 'Deleted here — Supabase will be cleaned up on the next sync')
   }
 
   return (

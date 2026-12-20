@@ -1,19 +1,30 @@
 import { useRef, useState } from 'react'
-import { Plus, Tag, Trash2 } from 'lucide-react'
+import { Handshake, History, Package, Plus, RotateCcw, Tag, Trash2 } from 'lucide-react'
+import type { ReactNode } from 'react'
 import { useStore } from '../store/useStore'
 import {
   addCustomStatus,
   contactsWithStatus,
+  deleteBuiltInStatus,
   deleteCustomStatus,
+  restoreBuiltInStatus,
   toggleContactStatus,
   useCustomStatuses,
+  useVisibleBuiltIns,
 } from '../lib/customStatuses'
 import { saveContactToDB } from '../lib/supabase'
 import { IS_DEMO_MODE } from '../lib/demo'
 import type { Contact } from '../types/contact'
-import type { CustomStatus } from '../types/status'
+import { BUILT_IN_STATUS_LABELS, type BuiltInStatusKey, type CustomStatus } from '../types/status'
 
 const SWIPE_TO_DELETE_PX = 70
+
+const BUILT_IN_STYLE: Record<BuiltInStatusKey, { color: string; icon: ReactNode }> = {
+  visited: { color: 'var(--chip-success-fg)', icon: <Package size={16} strokeWidth={2} /> },
+  is_customer: { color: 'var(--accent)', icon: <Handshake size={16} strokeWidth={2} /> },
+  is_old_customer: { color: 'var(--chip-warning-fg)', icon: <History size={16} strokeWidth={2} /> },
+}
+const BUILT_IN_ORDER: BuiltInStatusKey[] = ['visited', 'is_customer', 'is_old_customer']
 
 /**
  * User-added status toggles under "Status" on a card, plus "+ Add status".
@@ -29,6 +40,37 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
   const [addError, setAddError] = useState('')
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const visibleBuiltIns = useVisibleBuiltIns()
+  const updateContact = useStore((s) => s.updateContact)
+
+  const onToggleBuiltIn = async (key: BuiltInStatusKey) => {
+    const next = { ...contact, [key]: !contact[key] }
+    updateContact(contact.id, { [key]: next[key] } as Partial<Contact>)
+    if (IS_DEMO_MODE) return
+    const saved = await saveContactToDB(next)
+    if (!saved) showToast('Saved on this device — Supabase backup failed, will retry later')
+  }
+
+  const confirmDeleteBuiltIn = async (key: BuiltInStatusKey) => {
+    setBusy(true)
+    try {
+      const res = await deleteBuiltInStatus(key)
+      setConfirmId(null)
+      showToast(`Deleted “${BUILT_IN_STATUS_LABELS[key]}”${res.cardsUpdated ? ` and switched it off on ${res.cardsUpdated} card${res.cardsUpdated === 1 ? '' : 's'}` : ''}${res.synced ? '' : ' — cloud sync will retry'}`, 4500)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const restoreBuiltIn = async (key: BuiltInStatusKey) => {
+    setBusy(true)
+    try {
+      const res = await restoreBuiltInStatus(key)
+      showToast(`Restored “${BUILT_IN_STATUS_LABELS[key]}”${res.cardsUpdated ? ` on ${res.cardsUpdated} card${res.cardsUpdated === 1 ? '' : 's'}` : ''}`, 4000)
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const onToggle = async (status: CustomStatus) => {
     const next = toggleContactStatus(contact, status.id)
@@ -69,12 +111,34 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
     }
   }
 
+  const hiddenBuiltIns = BUILT_IN_ORDER.filter((key) => !visibleBuiltIns[key])
+
   return (
     <>
+      {BUILT_IN_ORDER.filter((key) => visibleBuiltIns[key]).map((key) => (
+        <StatusRow
+          key={key}
+          label={BUILT_IN_STATUS_LABELS[key]}
+          color={BUILT_IN_STYLE[key].color}
+          icon={BUILT_IN_STYLE[key].icon}
+          active={Boolean(contact[key])}
+          usedBy={contacts.filter((c) => Boolean(c[key])).length}
+          builtIn
+          confirming={confirmId === key}
+          busy={busy}
+          onToggle={() => void onToggleBuiltIn(key)}
+          onAskDelete={() => setConfirmId(key)}
+          onCancelDelete={() => setConfirmId(null)}
+          onConfirmDelete={() => void confirmDeleteBuiltIn(key)}
+        />
+      ))}
+
       {statuses.map((status) => (
         <StatusRow
           key={status.id}
-          status={status}
+          label={status.label}
+          color={status.color}
+          icon={<Tag size={15} strokeWidth={2} />}
           active={(contact.custom_statuses ?? []).includes(status.id)}
           usedBy={contactsWithStatus(contacts, status.id).length}
           confirming={confirmId === status.id}
@@ -146,15 +210,42 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
           Add status
         </button>
       )}
+      {hiddenBuiltIns.length > 0 && (
+        <div style={{
+          padding: '10px 16px', borderBottom: '1px solid var(--border2)',
+          fontSize: 12.5, color: 'var(--text3)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8,
+        }}>
+          <span>Deleted:</span>
+          {hiddenBuiltIns.map((key) => (
+            <button
+              key={key}
+              type="button"
+              disabled={busy}
+              onClick={() => void restoreBuiltIn(key)}
+              aria-label={`Restore ${BUILT_IN_STATUS_LABELS[key]}`}
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 9px',
+                borderRadius: 999, border: '1px solid var(--border)', background: 'var(--bg3)',
+                color: 'var(--text2)', fontSize: 12, fontWeight: 700, cursor: 'pointer',
+              }}
+            >
+              <RotateCcw size={12} aria-hidden /> Restore {BUILT_IN_STATUS_LABELS[key]}
+            </button>
+          ))}
+        </div>
+      )}
     </>
   )
 }
 
 function StatusRow({
-  status, active, usedBy, confirming, busy,
+  label, color, icon, builtIn = false, active, usedBy, confirming, busy,
   onToggle, onAskDelete, onCancelDelete, onConfirmDelete,
 }: {
-  status: CustomStatus
+  label: string
+  color: string
+  icon: ReactNode
+  builtIn?: boolean
   active: boolean
   usedBy: number
   confirming: boolean
@@ -176,11 +267,14 @@ function StatusRow({
         background: 'color-mix(in srgb, var(--danger, #ff453a) 10%, transparent)',
       }}>
         <div style={{ fontSize: 14, fontWeight: 650, color: 'var(--text)', lineHeight: 1.4 }}>
-          Delete “{status.label}”?
+          Delete “{label}”?
         </div>
         <div style={{ fontSize: 12.5, color: 'var(--text3)', marginTop: 2, lineHeight: 1.4 }}>
           It will be removed from every card
-          {usedBy ? ` (${usedBy} card${usedBy === 1 ? ' has' : 's have'} it switched on)` : ''}. This can’t be undone.
+          {usedBy ? ` (${usedBy} card${usedBy === 1 ? ' has' : 's have'} it switched on)` : ''}.
+          {builtIn
+            ? ' Trips, Calls and filters that use it will stop finding those cards. You can restore it later from the bottom of this list.'
+            : ' This can’t be undone.'}
         </div>
         <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
           <button type="button" onClick={onCancelDelete} disabled={busy} style={smallBtn('var(--bg3)', 'var(--text)', busy)}>
@@ -231,19 +325,19 @@ function StatusRow({
     >
       <div style={{
         width: 32, height: 32, borderRadius: '50%',
-        background: active ? status.color : 'var(--bg4)',
+        background: active ? color : 'var(--bg4)',
         color: active ? '#fff' : 'var(--text2)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         flexShrink: 0, transition: 'background 0.2s',
       }}>
-        <Tag size={15} strokeWidth={2} />
+        {icon}
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{
-          fontSize: 15, fontWeight: 600, color: active ? status.color : 'var(--text)',
+          fontSize: 15, fontWeight: 600, color: active ? color : 'var(--text)',
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
-          {status.label}
+          {label}
         </div>
         <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 1 }}>
           Tap to toggle · swipe right or 🗑 to delete
@@ -251,7 +345,7 @@ function StatusRow({
       </div>
       <button
         type="button"
-        aria-label={`Delete status ${status.label}`}
+        aria-label={`Delete status ${label}`}
         onClick={(e) => { e.stopPropagation(); onAskDelete() }}
         style={{
           width: 32, height: 32, borderRadius: 8, border: 'none', flexShrink: 0,
@@ -263,7 +357,7 @@ function StatusRow({
       </button>
       <div style={{
         width: 44, height: 26, borderRadius: 13,
-        background: active ? status.color : 'var(--bg4)',
+        background: active ? color : 'var(--bg4)',
         position: 'relative', transition: 'background 0.2s', flexShrink: 0,
       }}>
         <div style={{

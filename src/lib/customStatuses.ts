@@ -8,7 +8,13 @@
  */
 
 import type { Contact } from '../types/contact'
-import type { CustomStatus, CustomStatusList } from '../types/status'
+import {
+  BUILT_IN_STATUS_LABELS,
+  type BuiltInStatusKey,
+  type BuiltInStatusState,
+  type CustomStatus,
+  type CustomStatusList,
+} from '../types/status'
 import { useStore } from '../store/useStore'
 import {
   fetchCustomStatusListFromDB,
@@ -31,10 +37,18 @@ export function mergeStatusLists(a: CustomStatusList, b: CustomStatusList): Cust
     if (!deleted.has(s.id) && !byId.has(s.id)) byId.set(s.id, s)
   }
   const statuses = [...byId.values()].sort((x, y) => x.created_at.localeCompare(y.created_at))
+  const builtIns: Partial<Record<BuiltInStatusKey, BuiltInStatusState>> = {}
+  for (const key of Object.keys(BUILT_IN_STATUS_LABELS) as BuiltInStatusKey[]) {
+    const x = a.builtIns?.[key]
+    const y = b.builtIns?.[key]
+    const newest = !x ? y : !y ? x : (x.at >= y.at ? x : y)
+    if (newest) builtIns[key] = newest
+  }
   return {
     statuses,
     deleted: [...deleted],
     updated_at: [a.updated_at, b.updated_at].sort().pop() ?? '',
+    builtIns,
   }
 }
 
@@ -144,4 +158,69 @@ export async function syncCustomStatusesFromCloud(): Promise<void> {
   }
   const ids = new Set(stale.map((c) => c.id))
   void saveContactsToDB(useStore.getState().contacts.filter((c) => ids.has(c.id)), { skipDedupe: true })
+}
+
+// ─── Built-in statuses (Showed Goods / Current Customer / Old Customer) ─────
+
+/** Built-in statuses that haven't been deleted, in their usual order. */
+export function useVisibleBuiltIns(): Record<BuiltInStatusKey, boolean> {
+  const builtIns = useStore((s) => s.customStatusList.builtIns)
+  return {
+    visited: !builtIns?.visited?.hidden,
+    is_customer: !builtIns?.is_customer?.hidden,
+    is_old_customer: !builtIns?.is_old_customer?.hidden,
+  }
+}
+
+export function isBuiltInHidden(key: BuiltInStatusKey): boolean {
+  return Boolean(useStore.getState().customStatusList.builtIns?.[key]?.hidden)
+}
+
+async function saveChangedCards(ids: Set<string>): Promise<boolean> {
+  if (IS_DEMO_MODE || !ids.size) return true
+  const updated = useStore.getState().contacts.filter((c) => ids.has(c.id))
+  const res = await saveContactsToDB(updated, { skipDedupe: true })
+  return res.failed === 0
+}
+
+/**
+ * Delete a built-in status: hide it everywhere and switch it off on every
+ * card. Which cards had it on is kept so Restore can put it back.
+ */
+export async function deleteBuiltInStatus(key: BuiltInStatusKey): Promise<{ cardsUpdated: number; synced: boolean }> {
+  const state = useStore.getState()
+  const affected = state.contacts.filter((c) => Boolean(c[key]))
+  const list = state.customStatusList
+  const next: CustomStatusList = {
+    ...list,
+    builtIns: {
+      ...list.builtIns,
+      [key]: { hidden: true, ids: affected.map((c) => c.id), at: new Date().toISOString() },
+    },
+    updated_at: new Date().toISOString(),
+  }
+  state.setCustomStatusList(next)
+  for (const c of affected) state.updateContact(c.id, { [key]: false } as Partial<Contact>)
+  const listSynced = await pushList(next)
+  const cardsSynced = await saveChangedCards(new Set(affected.map((c) => c.id)))
+  return { cardsUpdated: affected.length, synced: listSynced && cardsSynced }
+}
+
+/** Bring a deleted built-in status back, switched on again for the cards that had it. */
+export async function restoreBuiltInStatus(key: BuiltInStatusKey): Promise<{ cardsUpdated: number; synced: boolean }> {
+  const state = useStore.getState()
+  const list = state.customStatusList
+  const saved = list.builtIns?.[key]
+  const ids = new Set(saved?.ids ?? [])
+  const next: CustomStatusList = {
+    ...list,
+    builtIns: { ...list.builtIns, [key]: { hidden: false, ids: [], at: new Date().toISOString() } },
+    updated_at: new Date().toISOString(),
+  }
+  state.setCustomStatusList(next)
+  const restored = state.contacts.filter((c) => ids.has(c.id))
+  for (const c of restored) state.updateContact(c.id, { [key]: true } as Partial<Contact>)
+  const listSynced = await pushList(next)
+  const cardsSynced = await saveChangedCards(new Set(restored.map((c) => c.id)))
+  return { cardsUpdated: restored.length, synced: listSynced && cardsSynced }
 }

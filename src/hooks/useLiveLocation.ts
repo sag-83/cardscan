@@ -4,6 +4,7 @@ import {
   isLocationAccessEnabled,
   supportsLocationAccess,
 } from '../lib/locationAccess'
+import { getLocationBlockedHelp } from '../lib/pwa'
 
 export interface LiveLocation {
   lat: number
@@ -94,8 +95,8 @@ export function useLiveLocation(active: boolean) {
     setError(
       result === 'need-standalone'
         ? 'On iPhone, add CardHolder to your Home Screen to use your location.'
-        : result === 'blocked'
-          ? 'Location is blocked for this site — allow it in your browser settings.'
+        : result === 'blocked' || result === 'denied' || result === 'unavailable'
+          ? getLocationBlockedHelp(result === 'unavailable' ? 'unavailable' : 'blocked').split('\n').filter(Boolean).slice(0, 4).join(' ')
           : result === 'unsupported'
             ? 'This browser can’t share your location.'
             : 'Location permission wasn’t granted.',

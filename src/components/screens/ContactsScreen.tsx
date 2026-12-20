@@ -1,5 +1,5 @@
 import { memo, useRef, useState, useMemo, useEffect, type CSSProperties } from 'react'
-import { useCustomStatuses } from '../../lib/customStatuses'
+import { useCustomStatuses, useVisibleBuiltIns } from '../../lib/customStatuses'
 import {
   ArrowUpRight,
   Bell,
@@ -56,6 +56,7 @@ export function ContactsScreen() {
   const [filterArea, setFilterArea] = useState('')
   const [filterType, setFilterType] = useState('')
   const customStatuses = useCustomStatuses()
+  const builtIns = useVisibleBuiltIns()
   // A deleted custom status can't stay selected as a filter.
   useEffect(() => {
     if (filterType.startsWith('custom:') && !customStatuses.some((st) => `custom:${st.id}` === filterType)) {
@@ -278,9 +279,9 @@ export function ContactsScreen() {
           <select value={filterType} onChange={(e) => setFilterType(e.target.value)}
             style={{ ...dropdownStyle(!!filterType), flex: 1 }}>
             <option value="">Type</option>
-            <option value="customer">Customer ({customerCount})</option>
-            <option value="goods_shown">Goods shown ({goodsShownCount})</option>
-            <option value="old_customer">Old customer ({oldCustomerCount})</option>
+            {builtIns.is_customer && <option value="customer">Customer ({customerCount})</option>}
+            {builtIns.visited && <option value="goods_shown">Goods shown ({goodsShownCount})</option>}
+            {builtIns.is_old_customer && <option value="old_customer">Old customer ({oldCustomerCount})</option>}
             {customStatuses.map((st) => (
               <option key={st.id} value={`custom:${st.id}`}>{st.label} ({customStatusCounts.get(st.id) ?? 0})</option>
             ))}

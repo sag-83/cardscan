@@ -421,21 +421,6 @@ export function ContactDetail() {
 
       <SectionTitle>Status</SectionTitle>
       <Section>
-        <ToggleRow
-          icon={<Package size={16} strokeWidth={2} />} label="Showed Goods" sublabel="Tap to toggle"
-          active={!!c.visited} activeColor="var(--chip-success-fg)"
-          onToggle={handleToggleVisited}
-        />
-        <ToggleRow
-          icon={<Handshake size={16} strokeWidth={2} />} label="Current Customer" sublabel="Tap to toggle"
-          active={!!c.is_customer} activeColor="var(--accent)"
-          onToggle={handleToggleCustomer}
-        />
-        <ToggleRow
-          icon={<History size={16} strokeWidth={2} />} label="Old Customer" sublabel="Tap to toggle"
-          active={!!c.is_old_customer} activeColor="var(--chip-warning-fg)"
-          onToggle={handleToggleOldCustomer}
-        />
         <CustomStatusRows contact={c} />
         <FollowupDetailRow contact={c} onOpen={() => setFollowupContactId(c.id)} />
       </Section>

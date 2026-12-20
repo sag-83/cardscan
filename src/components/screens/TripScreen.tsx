@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { isBuiltInHidden } from '../../lib/customStatuses'
 import { distinctCities, sameArea, sameCity } from '../../lib/tripText'
 import { matchesTripAudience } from '../../lib/tripPlanner'
 import {
@@ -761,8 +762,9 @@ export function TripScreen() {
     })
     addTripLog(log)
 
-    // Mark goods-shown so Contacts filters and future plans stay in sync.
-    for (const id of visitedIds) {
+    // Mark goods-shown so Contacts filters and future plans stay in sync —
+    // unless the user deleted the "Showed Goods" status.
+    for (const id of isBuiltInHidden('visited') ? [] : visitedIds) {
       const contact = contacts.find((c) => c.id === id)
       if (!contact || contact.visited) continue
       updateContact(id, { visited: true })

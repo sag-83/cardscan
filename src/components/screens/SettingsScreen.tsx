@@ -926,10 +926,10 @@ function LocationAccessPanel({ showToast }: { showToast: (msg: string, durationM
     : needsHomeScreen
       ? 'Add to Home Screen first — Enable will not show a popup in Safari'
       : blocked
-        ? 'Blocked — follow reset steps below (no popup until reset)'
+        ? 'Blocked — follow the steps below for this device'
         : ready
           ? 'Location allowed — Near Me is ready'
-          : 'Tap Enable — iPhone should ask Allow (once)'
+          : 'Tap Enable, then choose Allow when your browser asks'
 
   return (
     <div style={{ ...rowStyle, flexDirection: 'column', alignItems: 'flex-start', gap: 10 }}>
@@ -959,6 +959,8 @@ function LocationAccessPanel({ showToast }: { showToast: (msg: string, durationM
               showToast('Safari → Share → Add to Home Screen, then open that icon and tap Enable', 10_000)
             } else if (result === 'blocked' || result === 'denied') {
               showToast(getLocationBlockedHelp(), 16_000)
+            } else if (result === 'unavailable') {
+              showToast(getLocationBlockedHelp('unavailable'), 16_000)
             } else if (result === 'timeout') {
               showToast('Timed out — try outdoors or with Wi‑Fi, then Enable again', 6000)
             } else {

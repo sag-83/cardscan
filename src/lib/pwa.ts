@@ -9,18 +9,111 @@ export function isStandalonePwa(): boolean {
   )
 }
 
-/** Shown when Enable fails with no popup — iOS already blocked location for this app. */
-export function getLocationBlockedHelp(): string {
+type Device = 'ios' | 'android' | 'mac' | 'windows' | 'other'
+type Browser = 'safari' | 'chrome' | 'edge' | 'firefox' | 'arc' | 'other'
+
+function detectDevice(): Device {
+  if (typeof navigator === 'undefined') return 'other'
+  const ua = navigator.userAgent
+  if (/iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'ios'
+  if (/Android/i.test(ua)) return 'android'
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'mac'
+  if (/Windows/i.test(ua)) return 'windows'
+  return 'other'
+}
+
+function detectBrowser(): Browser {
+  if (typeof navigator === 'undefined') return 'other'
+  const ua = navigator.userAgent
+  if (/Edg\//.test(ua)) return 'edge'
+  if (/Firefox\//.test(ua)) return 'firefox'
+  if (/Arc\//.test(ua) || (typeof document !== 'undefined' && getComputedStyle(document.documentElement).getPropertyValue('--arc-palette-title'))) return 'arc'
+  if (/Chrome\//.test(ua)) return 'chrome'
+  if (/Safari\//.test(ua)) return 'safari'
+  return 'other'
+}
+
+const BROWSER_NAMES: Record<Browser, string> = {
+  safari: 'Safari', chrome: 'Chrome', edge: 'Edge', firefox: 'Firefox', arc: 'Arc', other: 'your browser',
+}
+
+/** Turn location back on for this site, in the browser the user is actually using. */
+function sitePermissionSteps(browser: Browser, host: string): string[] {
+  switch (browser) {
+    case 'safari':
+      return [`Safari menu → Settings → Websites → Location → ${host} → Allow`]
+    case 'firefox':
+      return ['Click the location / lock icon left of the address → clear the “Blocked” location permission']
+    case 'edge':
+      return ['Click the lock icon left of the address → Permissions for this site → Location → Allow']
+    default:
+      // Chrome, Arc, Brave and other Chromium browsers.
+      return ['Click the icon left of the address (tune / lock) → Site settings → Location → Allow']
+  }
+}
+
+/**
+ * Shown when Enable fails — instructions for the device the user is on
+ * (it used to show iPhone steps on every device, including a MacBook).
+ */
+export function getLocationBlockedHelp(reason: 'blocked' | 'unavailable' = 'blocked'): string {
   const host = typeof window !== 'undefined' ? window.location.host : 'this site'
+  const device = detectDevice()
+  const browser = detectBrowser()
+  const name = BROWSER_NAMES[browser]
+
+  if (device === 'ios') {
+    return [
+      'No popup = iPhone already blocked location for this app.',
+      '',
+      'Reset (do in order):',
+      '1. Settings → Privacy → Location Services → ON',
+      `2. Settings → Safari → Location → find ${host} → Ask Next Time`,
+      '3. Delete the CardHolder icon from Home Screen',
+      '4. Open the site in Safari → Share → Add to Home Screen',
+      '5. Open the NEW icon → Settings → Enable → Allow',
+    ].join('\n')
+  }
+
+  if (device === 'mac') {
+    return [
+      reason === 'unavailable'
+        ? `Your Mac didn’t give ${name} a location.`
+        : `Location is blocked for this site in ${name}.`,
+      '',
+      'Fix (do in order):',
+      `1. Apple menu → System Settings → Privacy & Security → Location Services → turn ON, and switch ON ${name} in the list`,
+      `2. ${sitePermissionSteps(browser, host)[0]}`,
+      `3. Reload this page, then tap Enable again and choose Allow`,
+      '',
+      'Wi-Fi must be on — Macs find their location from nearby Wi-Fi networks.',
+    ].join('\n')
+  }
+
+  if (device === 'windows') {
+    return [
+      reason === 'unavailable' ? 'Windows didn’t give the browser a location.' : `Location is blocked for this site in ${name}.`,
+      '',
+      'Fix (do in order):',
+      '1. Settings → Privacy & security → Location → Location services ON, and “Let desktop apps access your location” ON',
+      `2. ${sitePermissionSteps(browser, host)[0]}`,
+      '3. Reload this page, then tap Enable again and choose Allow',
+    ].join('\n')
+  }
+
+  if (device === 'android') {
+    return [
+      'Location is blocked for this site.',
+      '',
+      '1. Phone Settings → Location → ON',
+      `2. In ${name}: tap the icon left of the address → Permissions → Location → Allow`,
+      '3. Reload, then tap Enable again',
+    ].join('\n')
+  }
+
   return [
-    'No popup = iPhone already blocked location for this app.',
-    '',
-    'Reset (do in order):',
-    `1. Settings → Privacy → Location Services → ON`,
-    `2. Settings → Safari → Location → find ${host} → Ask Next Time`,
-    '3. Delete the CardHolder icon from Home Screen',
-    '4. Open the site in Safari → Share → Add to Home Screen',
-    '5. Open the NEW icon → Settings → Enable → Allow',
+    'Location is blocked for this site.',
+    `Allow location for ${host} in your browser’s site settings, reload, then tap Enable again.`,
   ].join('\n')
 }
 

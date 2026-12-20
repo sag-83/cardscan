@@ -17,6 +17,7 @@ export type EnableLocationResult =
   | 'denied'
   | 'blocked'
   | 'timeout'
+  | 'unavailable'
   | 'unsupported'
   | 'need-standalone'
 
@@ -104,7 +105,9 @@ function requestLocationFromGesture(): Promise<EnableLocationResult> {
       setLocationAccessEnabled(false)
       if (e.code === e.PERMISSION_DENIED) finish('denied')
       else if (e.code === e.TIMEOUT) finish('timeout')
-      else finish('denied')
+      // POSITION_UNAVAILABLE: the site is allowed but the OS gave no fix —
+      // on a Mac that's usually Location Services off for the browser.
+      else finish('unavailable')
     }
 
     const options: PositionOptions = { enableHighAccuracy: true, timeout: 60_000, maximumAge: 0 }

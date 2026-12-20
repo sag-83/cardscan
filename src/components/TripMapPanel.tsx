@@ -25,6 +25,7 @@ import {
   resolveCustomerMapPins,
   resolveSinglePin,
   type CustomerMapPin,
+  reconcilePins
 } from '../lib/customerMapPins'
 import { contactSearchScore } from '../lib/tripText'
 import { geocodeAddressPrecise } from '../lib/preciseGeocode'
@@ -176,7 +177,45 @@ export function TripMapPanel({
   const pickRef = useRef({ onPickStart, onPickEnd, onPickVia, onToggleExpand, expanded })
   pickRef.current = { onPickStart, onPickEnd, onPickVia, onToggleExpand, expanded }
 
-  const [pins, setPins] = useState<CustomerMapPin[]>([])
+  const [rawPins, setPins] = useState<CustomerMapPin[]>([])
+  /** Cards just added or re-addressed, placed ahead of the full map pass. */
+  const [freshPins, setFreshPins] = useState<Map<string, CustomerMapPin>>(() => new Map())
+  /** Pins checked against the live cards — edits and deletes show at once. */
+  const pins = useMemo(() => {
+    const merged = freshPins.size
+      ? [...rawPins.filter((p) => !freshPins.has(p.contactId)), ...freshPins.values()]
+      : rawPins
+    return reconcilePins(merged, contacts)
+  }, [rawPins, freshPins, contacts])
+
+  // When a card is added or its address edited, place just that card right
+  // away instead of waiting for the whole map to re-resolve around it.
+  const prevAddrRef = useRef<Map<string, string> | null>(null)
+  useEffect(() => {
+    const now = new Map(contacts.map((c) => [c.id, [c.address, c.city, c.state, c.zip].join('|')]))
+    const prev = prevAddrRef.current
+    prevAddrRef.current = now
+    if (!prev) return
+    const edited = contacts.filter((c) => prev.has(c.id) && prev.get(c.id) !== now.get(c.id))
+    const added = contacts.filter((c) => !prev.has(c.id))
+    // Many "new" ids at once = a filter switch or a cloud pull, not a fresh scan.
+    const changed = [...edited, ...(added.length <= 3 ? added : [])].slice(0, 10)
+    if (!changed.length) return
+    const signal = freshAbortRef.current.signal
+    void (async () => {
+      for (const c of changed) {
+        const pin = await resolveSinglePin(c, signal).catch(() => null)
+        if (signal.aborted) return
+        if (pin) setFreshPins((m) => new Map(m).set(c.id, pin))
+      }
+    })()
+  }, [contacts])
+  const freshAbortRef = useRef(new AbortController())
+  useEffect(() => {
+    const controller = new AbortController()
+    freshAbortRef.current = controller
+    return () => controller.abort()
+  }, [])
   const [loading, setLoading] = useState(true)
   const [refining, setRefining] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null)
@@ -1024,7 +1063,7 @@ export function TripMapPanel({
         )}
       </div>
 
-      <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
+      <div style={{ position: 'relative', flex: 1, minHeight: 0, isolation: 'isolate' }}>
         {/* Search floats on the map. Zoom is bottom-right (desktop only). */}
         <div style={{
           position: 'absolute', left: 8, right: 8, top: 8, zIndex: 550,

@@ -76,6 +76,24 @@ function addressLine(c: Contact): string {
   return [c.address, c.city, c.state, c.zip].filter(Boolean).join(', ')
 }
 
+/**
+ * Line pins up with the cards as they are right now: deleted cards drop off,
+ * name / customer changes recolor instantly, and a pin whose address was
+ * edited disappears until the new address is placed (never a stale spot).
+ */
+export function reconcilePins(pins: CustomerMapPin[], contacts: Contact[]): CustomerMapPin[] {
+  const byId = new Map(contacts.map((c) => [c.id, c]))
+  const out: CustomerMapPin[] = []
+  for (const p of pins) {
+    const c = byId.get(p.contactId)
+    if (!c || addressLine(c) !== p.address) continue
+    const label = pinLabel(c)
+    const kind: MapPinKind = c.is_customer ? 'customer' : 'prospect'
+    out.push(label === p.label && kind === p.kind ? p : { ...p, label, kind, city: c.city || '', state: c.state || '' })
+  }
+  return out
+}
+
 function cacheKey(c: Contact): string {
   // Street-only cards used to be geocoded blind (random "Main Street"); a
   // separate key makes those stale pins drop out and resolve by business name.

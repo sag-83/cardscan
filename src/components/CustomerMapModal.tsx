@@ -9,6 +9,7 @@ import {
   googleMapsSearchUrl,
   resolveCustomerMapPins,
   type CustomerMapPin,
+  reconcilePins
 } from '../lib/customerMapPins'
 
 type Filter = 'all' | 'customer' | 'prospect'
@@ -29,7 +30,9 @@ export function CustomerMapModal({ contacts, onClose, onOpenContact }: Props) {
   const layerRef = useRef<L.LayerGroup | null>(null)
   const fittedRef = useRef(false)
 
-  const [pins, setPins] = useState<CustomerMapPin[]>([])
+  const [rawPins, setPins] = useState<CustomerMapPin[]>([])
+  /** Pins checked against the live cards — edits and deletes show at once. */
+  const pins = useMemo(() => reconcilePins(rawPins, contacts), [rawPins, contacts])
   const [loading, setLoading] = useState(true)
   const [refining, setRefining] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null)

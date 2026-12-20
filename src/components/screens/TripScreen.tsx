@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { geocodeAddressPrecise } from '../../lib/preciseGeocode'
 import { isBuiltInHidden } from '../../lib/customStatuses'
 import { distinctCities, sameArea, sameCity } from '../../lib/tripText'
 import { matchesTripAudience } from '../../lib/tripPlanner'
@@ -136,6 +137,8 @@ type EndMode = 'home' | 'start' | 'custom' | 'none'
 interface SavedPlace {
   label: string
   point?: GeoPoint
+  /** census = street-level lookup · manual = dragged on the map · search = rough */
+  source?: 'census' | 'manual' | 'search'
 }
 
 const DEFAULT_HOME: SavedPlace = { label: '61 Hackensack St, East Rutherford, NJ 07073' }
@@ -286,6 +289,23 @@ export function TripScreen() {
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)) } catch {}
   }, [settings])
 
+  // Home was placed by a rough search (or never) — look it up street-level
+  // once. Never overrides a spot the user dragged by hand.
+  useEffect(() => {
+    const label = home.label.trim()
+    if (!label || editingHome || home.source === 'census' || home.source === 'manual') return
+    let cancelled = false
+    void geocodeAddressPrecise(label).then((hit) => {
+      if (cancelled || !hit || hit.source !== 'census') return
+      setSettings((s) => (
+        s.home.label.trim() === label && s.home.source !== 'manual'
+          ? { ...s, home: { ...s.home, point: hit.point, source: 'census' } }
+          : s
+      ))
+    })
+    return () => { cancelled = true }
+  }, [home.label, home.source, editingHome])
+
   useEffect(() => {
     writeTripSession({
       plan,
@@ -427,12 +447,13 @@ export function TripScreen() {
     const label = place.label.trim()
     if (!label) throw new TripPlanError(missingMessage)
     if (place.point) return place.point
-    const point = await geocodePlace(label)
-    if (!point) {
+    // Street-level Census lookup first, then the general place search.
+    const hit = await geocodeAddressPrecise(label)
+    if (!hit) {
       throw new TripPlanError(`Could not find "${label}". Try picking it from the suggestions.`)
     }
-    cache({ label, point })
-    return point
+    cache({ label, point: hit.point, source: hit.source })
+    return hit.point
   }
 
   const cacheHome = (next: SavedPlace) => patch({ home: next })
@@ -767,6 +788,8 @@ export function TripScreen() {
     for (const id of isBuiltInHidden('visited') ? [] : visitedIds) {
       const contact = contacts.find((c) => c.id === id)
       if (!contact || contact.visited) continue
+      // Showed Goods removed from this card's status list — leave it alone.
+      if ((contact.hidden_statuses ?? []).includes('visited')) continue
       updateContact(id, { visited: true })
       if (!IS_DEMO_MODE) {
         void saveContactToDB({ ...contact, visited: true })
@@ -997,9 +1020,18 @@ export function TripScreen() {
           routeFitToken={savedItinerary?.id ?? (plan ? `day:${plan.stops.map((s) => s.contact.id).join(',')}` : '')}
           boundaryFilter={{ state: filterState, city: filterCity, area: filterArea }}
           homePlace={home}
-          onHomeResolved={(point) => {
+          onHomeResolved={(point, source) => {
             if (home.point?.lat === point.lat && home.point?.lng === point.lng) return
-            patch({ home: { ...home, point } })
+            // A spot dragged by hand always wins; a fresh lookup never overrides it.
+            if (home.source === 'manual' && source !== 'manual') return
+            patch({ home: { ...home, point, source: source ?? 'search' } })
+            if (source === 'manual') showToast('Home pin moved — trips now start from this exact spot')
+          }}
+          onEditHome={() => {
+            setSetupOpen(true)
+            setEditingHome(true)
+            if (startMode !== 'home' && endMode !== 'home') patch({ startMode: 'home' })
+            if (mapExpanded) setMapExpanded(false)
           }}
         />
       </div>
@@ -2470,7 +2502,7 @@ function HomeRow({ home, editing, onEdit, onDone, onChange, contacts = [] }: {
         <AddressAutocomplete
           value={home.label}
           onChange={(label) => onChange({ label })}
-          onResolve={(hit) => { if (hit) onChange({ label: hit.label, point: hit.point }) }}
+          onResolve={(hit) => { if (hit) onChange({ label: hit.label, point: hit.point, source: 'search' }) }}
           onSubmit={onDone}
           contacts={contacts}
           placeholder="Your office or home address"

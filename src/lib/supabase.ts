@@ -67,6 +67,7 @@ alter table contacts add column if not exists extra_phones jsonb default '[]';
 alter table contacts add column if not exists extra_addresses jsonb default '[]';
 alter table contacts add column if not exists front_thumb_url text default '';
 alter table contacts add column if not exists custom_statuses jsonb default '[]';
+alter table contacts add column if not exists hidden_statuses jsonb default '[]';
 
 -- Shared app settings (custom status list, synced across devices)
 create table if not exists app_settings (
@@ -330,6 +331,7 @@ export function mapContactRow(row: Record<string, unknown> | Contact): Contact {
     is_customer: Boolean(r.is_customer ?? false),
     is_old_customer: Boolean(r.is_old_customer ?? false),
     custom_statuses: asStringArray(r.custom_statuses),
+    hidden_statuses: asStringArray(r.hidden_statuses),
     followup_at: r.followup_at ? String(r.followup_at) : undefined,
     followup_note: String(r.followup_note ?? ''),
     created_at: String(r.created_at ?? new Date().toISOString()),
@@ -374,6 +376,7 @@ function sanitizeContactForDB(contact: Contact): Record<string, unknown> {
     is_customer:     contact.is_customer ?? false,
     is_old_customer: contact.is_old_customer ?? false,
     custom_statuses: contact.custom_statuses ?? [],
+    hidden_statuses: contact.hidden_statuses ?? [],
     sent_to_sheets:  contact.sent_to_sheets ?? false,
     followup_at:     contact.followup_at || null,
     followup_note:   contact.followup_note || '',

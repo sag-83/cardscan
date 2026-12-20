@@ -224,3 +224,75 @@ export async function restoreBuiltInStatus(key: BuiltInStatusKey): Promise<{ car
   const cardsSynced = await saveChangedCards(new Set(restored.map((c) => c.id)))
   return { cardsUpdated: restored.length, synced: listSynced && cardsSynced }
 }
+
+// ─── Per-card remove / re-add (the default since Dec 2026) ──────────────────
+
+const BUILT_IN_ALIASES: Record<string, BuiltInStatusKey> = {
+  'showed goods': 'visited',
+  'goods shown': 'visited',
+  'shown goods': 'visited',
+  'current customer': 'is_customer',
+  customer: 'is_customer',
+  'old customer': 'is_old_customer',
+  'former customer': 'is_old_customer',
+}
+
+function labelKey(label: string): string {
+  return label.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+/** Remove a status from ONE card's list (and switch it off there). Other cards keep it. */
+export function removeStatusFromCard(contact: Contact, statusId: string): Contact {
+  const hidden = [...new Set([...(contact.hidden_statuses ?? []), statusId])]
+  const patch: Partial<Contact> = { hidden_statuses: hidden }
+  if (statusId in BUILT_IN_STATUS_LABELS) {
+    (patch as Record<string, unknown>)[statusId] = false
+  } else {
+    patch.custom_statuses = (contact.custom_statuses ?? []).filter((id) => id !== statusId)
+  }
+  useStore.getState().updateContact(contact.id, patch)
+  return { ...contact, ...patch }
+}
+
+/**
+ * "+ Add status" on a card. A name that matches an existing status (built-in
+ * or custom, ignoring case/spacing) re-joins that status on this card instead
+ * of creating a duplicate. A new name creates a status every card can use.
+ * Either way it's switched on for this card.
+ */
+export async function addStatusToCard(contact: Contact, rawLabel: string): Promise<{
+  contact: Contact | null
+  label: string
+  reused: boolean
+  error?: string
+}> {
+  const label = rawLabel.trim().replace(/\s+/g, ' ')
+  if (!label) return { contact: null, label, reused: false, error: 'Type a name for the status.' }
+  const key = labelKey(label)
+  const state = useStore.getState()
+  const hidden = contact.hidden_statuses ?? []
+
+  const builtIn = BUILT_IN_ALIASES[key]
+    ?? (Object.keys(BUILT_IN_STATUS_LABELS) as BuiltInStatusKey[]).find((k) => labelKey(BUILT_IN_STATUS_LABELS[k]) === key)
+  if (builtIn) {
+    const patch = { hidden_statuses: hidden.filter((id) => id !== builtIn), [builtIn]: true } as Partial<Contact>
+    state.updateContact(contact.id, patch)
+    return { contact: { ...contact, ...patch }, label: BUILT_IN_STATUS_LABELS[builtIn], reused: true }
+  }
+
+  const existing = state.customStatusList.statuses.find((s) => labelKey(s.label) === key)
+  let statusId = existing?.id
+  let finalLabel = existing?.label ?? label
+  if (!statusId) {
+    const created = await addCustomStatus(label)
+    if (!created.status) return { contact: null, label, reused: false, error: created.error }
+    statusId = created.status.id
+    finalLabel = created.status.label
+  }
+  const patch: Partial<Contact> = {
+    hidden_statuses: hidden.filter((id) => id !== statusId),
+    custom_statuses: [...new Set([...(contact.custom_statuses ?? []), statusId])],
+  }
+  state.updateContact(contact.id, patch)
+  return { contact: { ...contact, ...patch }, label: finalLabel, reused: Boolean(existing) }
+}

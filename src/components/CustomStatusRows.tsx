@@ -3,10 +3,8 @@ import { Handshake, History, Package, Plus, RotateCcw, Tag, Trash2 } from 'lucid
 import type { ReactNode } from 'react'
 import { useStore } from '../store/useStore'
 import {
-  addCustomStatus,
-  contactsWithStatus,
-  deleteBuiltInStatus,
-  deleteCustomStatus,
+  addStatusToCard,
+  removeStatusFromCard,
   restoreBuiltInStatus,
   toggleContactStatus,
   useCustomStatuses,
@@ -27,12 +25,12 @@ const BUILT_IN_STYLE: Record<BuiltInStatusKey, { color: string; icon: ReactNode 
 const BUILT_IN_ORDER: BuiltInStatusKey[] = ['visited', 'is_customer', 'is_old_customer']
 
 /**
- * User-added status toggles under "Status" on a card, plus "+ Add status".
- * Each status exists on every card; deleting one removes it from all cards.
+ * Status toggles on a card (built-in + user-added) and "+ Add status".
+ * Removing a status takes it off THIS card only. Adding a name that already
+ * exists (any case) brings that same status back instead of a duplicate.
  */
 export function CustomStatusRows({ contact }: { contact: Contact }) {
   const statuses = useCustomStatuses()
-  const contacts = useStore((s) => s.contacts)
   const showToast = useStore((s) => s.showToast)
 
   const [adding, setAdding] = useState(false)
@@ -51,12 +49,22 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
     if (!saved) showToast('Saved on this device — Supabase backup failed, will retry later')
   }
 
-  const confirmDeleteBuiltIn = async (key: BuiltInStatusKey) => {
+  const hiddenHere = new Set(contact.hidden_statuses ?? [])
+
+  const saveCard = async (next: Contact) => {
+    if (IS_DEMO_MODE) return
+    const saved = await saveContactToDB(next)
+    if (!saved) showToast('Saved on this device — Supabase backup failed, will retry later')
+  }
+
+  /** Remove from this card only. */
+  const confirmRemove = async (statusId: string, label: string) => {
     setBusy(true)
     try {
-      const res = await deleteBuiltInStatus(key)
+      const next = removeStatusFromCard(contact, statusId)
       setConfirmId(null)
-      showToast(`Deleted “${BUILT_IN_STATUS_LABELS[key]}”${res.cardsUpdated ? ` and switched it off on ${res.cardsUpdated} card${res.cardsUpdated === 1 ? '' : 's'}` : ''}${res.synced ? '' : ' — cloud sync will retry'}`, 4500)
+      showToast(`Removed “${label}” from this card`)
+      await saveCard(next)
     } finally {
       setBusy(false)
     }
@@ -79,74 +87,67 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
     if (!saved) showToast('Saved on this device — Supabase backup failed, will retry later')
   }
 
-  const submitAdd = async () => {
+  const submitAdd = async (label = draft) => {
     setBusy(true)
     try {
-      const res = await addCustomStatus(draft)
-      if (!res.status) {
+      const res = await addStatusToCard(contact, label)
+      if (!res.contact) {
         setAddError(res.error ?? 'Could not add that status.')
         return
       }
       setDraft('')
       setAddError('')
       setAdding(false)
-      showToast(res.synced
-        ? `Added “${res.status.label}” to every card`
-        : `Added “${res.status.label}” on this device — run the latest SQL in Settings to sync it`)
+      showToast(res.reused
+        ? `“${res.label}” is back on this card`
+        : `Added “${res.label}” — it’s on for this card and available on every card`)
+      await saveCard(res.contact)
     } finally {
       setBusy(false)
     }
   }
 
-  const confirmDelete = async (status: CustomStatus) => {
-    setBusy(true)
-    try {
-      const res = await deleteCustomStatus(status.id)
-      setConfirmId(null)
-      showToast(res.synced
-        ? `Deleted “${status.label}”${res.cardsUpdated ? ` from ${res.cardsUpdated} card${res.cardsUpdated === 1 ? '' : 's'}` : ''}`
-        : `Deleted “${status.label}” on this device — cloud sync failed, will retry`)
-    } finally {
-      setBusy(false)
-    }
-  }
+  /** Statuses removed from this card — offered as one-tap "add back". */
+  const removedHere = [
+    ...BUILT_IN_ORDER.filter((k) => visibleBuiltIns[k] && hiddenHere.has(k)).map((k) => BUILT_IN_STATUS_LABELS[k]),
+    ...statuses.filter((st) => hiddenHere.has(st.id)).map((st) => st.label),
+  ]
+  const draftKey = draft.trim().toLowerCase()
+  const suggestions = removedHere.filter((l) => !draftKey || l.toLowerCase().includes(draftKey))
 
   const hiddenBuiltIns = BUILT_IN_ORDER.filter((key) => !visibleBuiltIns[key])
 
   return (
     <>
-      {BUILT_IN_ORDER.filter((key) => visibleBuiltIns[key]).map((key) => (
+      {BUILT_IN_ORDER.filter((key) => visibleBuiltIns[key] && !hiddenHere.has(key)).map((key) => (
         <StatusRow
           key={key}
           label={BUILT_IN_STATUS_LABELS[key]}
           color={BUILT_IN_STYLE[key].color}
           icon={BUILT_IN_STYLE[key].icon}
           active={Boolean(contact[key])}
-          usedBy={contacts.filter((c) => Boolean(c[key])).length}
-          builtIn
           confirming={confirmId === key}
           busy={busy}
           onToggle={() => void onToggleBuiltIn(key)}
           onAskDelete={() => setConfirmId(key)}
           onCancelDelete={() => setConfirmId(null)}
-          onConfirmDelete={() => void confirmDeleteBuiltIn(key)}
+          onConfirmDelete={() => void confirmRemove(key, BUILT_IN_STATUS_LABELS[key])}
         />
       ))}
 
-      {statuses.map((status) => (
+      {statuses.filter((status) => !hiddenHere.has(status.id)).map((status) => (
         <StatusRow
           key={status.id}
           label={status.label}
           color={status.color}
           icon={<Tag size={15} strokeWidth={2} />}
           active={(contact.custom_statuses ?? []).includes(status.id)}
-          usedBy={contactsWithStatus(contacts, status.id).length}
           confirming={confirmId === status.id}
           busy={busy}
           onToggle={() => void onToggle(status)}
           onAskDelete={() => setConfirmId(status.id)}
           onCancelDelete={() => setConfirmId(null)}
-          onConfirmDelete={() => void confirmDelete(status)}
+          onConfirmDelete={() => void confirmRemove(status.id, status.label)}
         />
       ))}
 
@@ -161,7 +162,7 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
                 if (e.key === 'Enter') void submitAdd()
                 if (e.key === 'Escape') { setAdding(false); setDraft(''); setAddError('') }
               }}
-              placeholder="New status, e.g. VIP or Sent catalog"
+              placeholder="Status name, e.g. VIP or Old Customer"
               aria-label="New status name"
               maxLength={40}
               style={{
@@ -187,8 +188,26 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
             </button>
           </div>
           <div style={{ fontSize: 12, marginTop: 6, color: addError ? 'var(--danger, #ff453a)' : 'var(--text3)' }}>
-            {addError || 'Shows on every card. Toggle it per card.'}
+            {addError || 'An existing name (any capitals) brings that status back here. A new name becomes available on every card.'}
           </div>
+          {suggestions.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+              {suggestions.map((label) => (
+                <button
+                  key={label}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void submitAdd(label)}
+                  style={{
+                    padding: '5px 10px', borderRadius: 999, border: '1px solid var(--border)',
+                    background: 'var(--bg3)', color: 'var(--text2)', fontSize: 12.5, fontWeight: 700, cursor: 'pointer',
+                  }}
+                >
+                  + {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       ) : (
         <button
@@ -239,15 +258,13 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
 }
 
 function StatusRow({
-  label, color, icon, builtIn = false, active, usedBy, confirming, busy,
+  label, color, icon, active, confirming, busy,
   onToggle, onAskDelete, onCancelDelete, onConfirmDelete,
 }: {
   label: string
   color: string
   icon: ReactNode
-  builtIn?: boolean
   active: boolean
-  usedBy: number
   confirming: boolean
   busy: boolean
   onToggle: () => void
@@ -267,21 +284,17 @@ function StatusRow({
         background: 'color-mix(in srgb, var(--danger, #ff453a) 10%, transparent)',
       }}>
         <div style={{ fontSize: 14, fontWeight: 650, color: 'var(--text)', lineHeight: 1.4 }}>
-          Delete “{label}”?
+          Remove “{label}” from this card?
         </div>
         <div style={{ fontSize: 12.5, color: 'var(--text3)', marginTop: 2, lineHeight: 1.4 }}>
-          It will be removed from every card
-          {usedBy ? ` (${usedBy} card${usedBy === 1 ? ' has' : 's have'} it switched on)` : ''}.
-          {builtIn
-            ? ' Trips, Calls and filters that use it will stop finding those cards. You can restore it later from the bottom of this list.'
-            : ' This can’t be undone.'}
+          Only this card changes — every other card keeps it. To bring it back, tap Add status and type the same name.
         </div>
         <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
           <button type="button" onClick={onCancelDelete} disabled={busy} style={smallBtn('var(--bg3)', 'var(--text)', busy)}>
             No, keep it
           </button>
           <button type="button" onClick={onConfirmDelete} disabled={busy} style={smallBtn('var(--danger, #ff453a)', '#fff', busy)}>
-            {busy ? 'Deleting…' : 'Yes, delete'}
+            {busy ? 'Removing…' : 'Yes, remove'}
           </button>
         </div>
       </div>
@@ -340,7 +353,7 @@ function StatusRow({
           {label}
         </div>
         <div style={{ fontSize: 12, color: 'var(--text3)', marginTop: 1 }}>
-          Tap to toggle · swipe right or 🗑 to delete
+          Tap to toggle · swipe right or 🗑 to remove from this card
         </div>
       </div>
       <button

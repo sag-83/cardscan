@@ -49,6 +49,12 @@ export interface Contact {
   is_old_customer: boolean
   /** Ids of user-defined statuses switched on for this card (see CustomStatus). */
   custom_statuses?: string[]
+  /**
+   * Statuses removed from THIS card's Status list only (custom status ids or
+   * 'visited' / 'is_customer' / 'is_old_customer'). Re-adding by name brings
+   * the row back on this card.
+   */
+  hidden_statuses?: string[]
   followup_at?: string
   followup_note?: string
   created_at: string

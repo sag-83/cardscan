@@ -27,6 +27,7 @@ import {
   type CustomerMapPin,
 } from '../lib/customerMapPins'
 import { contactSearchScore } from '../lib/tripText'
+import { geocodeAddressPrecise } from '../lib/preciseGeocode'
 import { useLiveLocation } from '../hooks/useLiveLocation'
 import { createBaseLayers, loadBaseMapKind, saveBaseMapKind, setBaseMap, type BaseMapKind } from '../lib/mapTiles'
 import {
@@ -104,8 +105,10 @@ interface Props {
   boundaryFilter?: BoundaryFilter
   /** Saved home — always shown as a home icon on the map. */
   homePlace?: { label: string; point?: { lat: number; lng: number } | null }
-  /** Persist geocoded home coords back into trip settings. */
-  onHomeResolved?: (point: { lat: number; lng: number }) => void
+  /** Persist home coords back into trip settings ('manual' = dragged on the map). */
+  onHomeResolved?: (point: { lat: number; lng: number }, source?: 'census' | 'manual' | 'search') => void
+  /** Open the Home address editor in Trip setup. */
+  onEditHome?: () => void
 }
 
 function toPick(pin: CustomerMapPin): TripMapPick {
@@ -140,6 +143,7 @@ export function TripMapPanel({
   boundaryFilter = { state: '', city: '', area: '' },
   homePlace,
   onHomeResolved,
+  onEditHome,
 }: Props) {
   const { theme, toggle: toggleTheme } = useTheme()
   const mapEl = useRef<HTMLDivElement>(null)
@@ -158,6 +162,8 @@ export function TripMapPanel({
   const zoomCtrlRef = useRef<L.Control.Zoom | null>(null)
   const onHomeResolvedRef = useRef(onHomeResolved)
   onHomeResolvedRef.current = onHomeResolved
+  const onEditHomeRef = useRef(onEditHome)
+  onEditHomeRef.current = onEditHome
   const fittedRef = useRef(false)
   /** Only auto-fit the itinerary route once per route fingerprint — never fight user zoom. */
   const routeFitKeyRef = useRef<string>('')
@@ -639,8 +645,9 @@ export function TripMapPanel({
     ;(async () => {
       let point = homePlace?.point ?? null
       if (!point && label) {
-        point = await geocodePlace(label)
-        if (point && !cancelled) onHomeResolvedRef.current?.(point)
+        const hit = await geocodeAddressPrecise(label)
+        point = hit?.point ?? null
+        if (hit && !cancelled) onHomeResolvedRef.current?.(hit.point, hit.source)
       }
       if (cancelled || !point) return
 
@@ -663,9 +670,12 @@ export function TripMapPanel({
         iconAnchor: [14, 14],
       })
 
+      // Tap for details; drag to drop it on the exact house.
       const marker = L.marker([point.lat, point.lng], {
         icon,
-        interactive: false,
+        interactive: true,
+        draggable: true,
+        autoPan: true,
         keyboard: false,
         zIndexOffset: 800,
       })
@@ -673,6 +683,29 @@ export function TripMapPanel({
         direction: 'top',
         opacity: 0.95,
         offset: [0, -12],
+      })
+      const popup = document.createElement('div')
+      popup.style.cssText = 'font:13px/1.4 -apple-system,system-ui,sans-serif;min-width:190px;'
+      const title = document.createElement('div')
+      title.style.cssText = 'font-weight:800;margin-bottom:2px;'
+      title.textContent = 'Home'
+      const addr = document.createElement('div')
+      addr.style.cssText = 'color:#555;margin-bottom:6px;'
+      addr.textContent = label || 'No address saved'
+      const hint = document.createElement('div')
+      hint.style.cssText = 'color:#777;font-size:12px;margin-bottom:8px;'
+      hint.textContent = 'Not on your house? Drag this pin to the exact spot.'
+      const edit = document.createElement('button')
+      edit.type = 'button'
+      edit.textContent = 'Edit address'
+      edit.style.cssText = 'border:none;background:#007aff;color:#fff;border-radius:8px;padding:6px 10px;font-weight:700;cursor:pointer;'
+      edit.onclick = () => { map.closePopup(); onEditHomeRef.current?.() }
+      popup.append(title, addr, hint, edit)
+      marker.bindPopup(popup, { offset: [0, -10] })
+      marker.on('dragstart', () => marker.closeTooltip())
+      marker.on('dragend', () => {
+        const ll = marker.getLatLng()
+        onHomeResolvedRef.current?.({ lat: ll.lat, lng: ll.lng }, 'manual')
       })
       marker.addTo(layer)
     })()
@@ -689,14 +722,13 @@ export function TripMapPanel({
     const loc = live.location
     if (!layer || !loc) return
     const latlng: L.LatLngExpression = [loc.lat, loc.lng]
-    const arrow = loc.heading === null
-      ? ''
-      : `<div style="position:absolute;left:50%;top:50%;width:0;height:0;transform:translate(-50%,-50%) rotate(${Math.round(loc.heading)}deg);">
-           <div style="position:absolute;left:-9px;top:-27px;width:0;height:0;border-left:9px solid transparent;border-right:9px solid transparent;border-bottom:16px solid rgba(10,132,255,0.9);filter:drop-shadow(0 0 2px rgba(0,0,0,0.35));"></div>
-         </div>`
-    const html = `<div style="position:relative;width:44px;height:44px;">
-        ${arrow}
-        <div style="position:absolute;left:50%;top:50%;width:18px;height:18px;transform:translate(-50%,-50%);border-radius:50%;background:#0a84ff;border:3px solid #fff;box-shadow:0 0 0 6px rgba(10,132,255,0.22),0 1px 4px rgba(0,0,0,0.4);"></div>
+    // Navigation arrow (like Apple / Google Maps' "you are here" cursor),
+    // pointing the way you're heading; straight up (north) when unknown.
+    const deg = Math.round(loc.heading ?? 0)
+    const html = `<div style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;transform:rotate(${deg}deg);">
+        <svg width="30" height="30" viewBox="0 0 24 24" style="filter:drop-shadow(0 1px 3px rgba(0,0,0,.45));overflow:visible">
+          <path d="M12 2 L20 21 L12 16.8 L4 21 Z" fill="#0a84ff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+        </svg>
       </div>`
     const icon = L.divIcon({ className: '', html, iconSize: [44, 44], iconAnchor: [22, 22] })
     if (!meMarkerRef.current) {

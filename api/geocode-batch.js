@@ -6,6 +6,7 @@
  *
  * POST { rows: [{ id, street, city, state, zip }] }  (max 1000 per call)
  * → { results: { [id]: { lat, lng, exact } } }   (misses are omitted)
+ * POST { oneline: "full address" } → { result: { lat, lng, matchedAddress } | null }
  */
 
 export const config = { maxDuration: 60 }
@@ -39,6 +40,30 @@ function parseCsvLine(line) {
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+
+  // Single full address: { oneline: "61 Main St, Town, NJ 07073" } → { result }
+  if (typeof req.body?.oneline === 'string' && req.body.oneline.trim()) {
+    const url = new URL('https://geocoding.geo.census.gov/geocoder/locations/onelineaddress')
+    url.searchParams.set('address', req.body.oneline.trim().slice(0, 300))
+    url.searchParams.set('benchmark', 'Public_AR_Current')
+    url.searchParams.set('format', 'json')
+    try {
+      const upstream = await fetch(url)
+      if (!upstream.ok) return res.status(502).json({ error: `Census geocoder returned ${upstream.status}` })
+      const data = await upstream.json()
+      const match = data?.result?.addressMatches?.[0]
+      const lat = Number(match?.coordinates?.y)
+      const lng = Number(match?.coordinates?.x)
+      res.setHeader('Cache-Control', 'no-store')
+      return res.status(200).json({
+        result: Number.isFinite(lat) && Number.isFinite(lng)
+          ? { lat, lng, matchedAddress: String(match.matchedAddress || '') }
+          : null,
+      })
+    } catch (err) {
+      return res.status(502).json({ error: `Census geocoder unreachable: ${err?.message || err}` })
+    }
+  }
 
   const rows = Array.isArray(req.body?.rows) ? req.body.rows : []
   if (!rows.length) return res.status(200).json({ results: {} })

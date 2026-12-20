@@ -6,6 +6,7 @@ import { saveContactToDB } from '../../lib/supabase'
 import { deleteImages } from '../../lib/imageStore'
 import { IS_DEMO_MODE } from '../../lib/demo'
 import { Contact } from '../../types/contact'
+import { ReplaceCardPhotoButton } from '../ReplaceCardPhotoButton'
 
 const TEXT_FIELDS: { key: keyof Contact; label: string; type?: string }[] = [
   { key: 'name', label: 'Name' },
@@ -108,6 +109,44 @@ export function EditModal() {
             cursor: 'pointer', padding: '2px 6px', display: 'flex', alignItems: 'center',
           }} aria-label="Close"><X size={22} strokeWidth={2} /></button>
         </div>
+
+        {/* Card photos — swap a side; the new photo is rescanned and any
+            changed details are filled into the form below. */}
+        {!isNew && (
+          <div style={{ marginBottom: 14 }}>
+            <label style={labelStyle}>Card photos</label>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              {(['front', 'back'] as const).map((side) => {
+                const b64 = side === 'front' ? form.front_image : form.back_image
+                const url = side === 'front' ? (form.front_thumb_url || form.front_image_url) : form.back_image_url
+                const src = b64 ? `data:image/jpeg;base64,${b64}` : url
+                return (
+                  <div key={side} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{
+                      height: 86, borderRadius: 10, border: '1px solid var(--border2)', background: 'var(--bg3)',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+                      fontSize: 12, color: 'var(--text3)',
+                    }}>
+                      {src
+                        ? <img src={src} alt={`Card ${side}`} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+                        : `No ${side} photo`}
+                    </div>
+                    <ReplaceCardPhotoButton
+                      contactId={form.id}
+                      side={side}
+                      hasPhoto={Boolean(src)}
+                      compact
+                      onUpdated={(patch) => setForm((prev) => (prev ? { ...prev, ...patch } : prev))}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text3)', marginTop: 6, lineHeight: 1.4 }}>
+              A new photo is re-read automatically — any details that changed on the card replace the old ones.
+            </div>
+          </div>
+        )}
 
         {/* Simple text fields */}
         {TEXT_FIELDS.map(({ key, label, type }) => (

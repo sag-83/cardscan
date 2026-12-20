@@ -38,6 +38,7 @@ import { useIsDesktop } from '../hooks/useIsDesktop'
 import { SocialMediaPicker } from './SocialMediaPicker'
 import { CardPhotoLightbox, CardPhotoZoomHint } from './CardPhotoLightbox'
 import { CustomStatusRows } from './CustomStatusRows'
+import { ReplaceCardPhotoButton } from './ReplaceCardPhotoButton'
 import type { Contact } from '../types/contact'
 
 export const DETAIL_PANEL_WIDTH = 440
@@ -265,26 +266,28 @@ export function ContactDetail() {
           onClick={() => setEditModal({ contact: c, isNew: false })} />
       </div>
 
-      {/* Card images */}
-      {(c.front_image || c.front_image_url || c.back_image || c.back_image_url) && (
-        <>
-          <SectionTitle>Card Images</SectionTitle>
-          <Section>
-            {(c.front_image || c.front_image_url) && (
-              <DetailRow icon={<ImageIcon size={16} strokeWidth={2} />} bg="var(--action-neutral-bg)">
-                <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 6 }}>Front Side</div>
-                <CardImage base64={c.front_image} url={c.front_image_url} cacheKey={`${c.id}_front`} alt="Card front" />
-              </DetailRow>
-            )}
-            {(c.back_image || c.back_image_url) && (
-              <DetailRow icon={<ImageIcon size={16} strokeWidth={2} />} bg="var(--action-neutral-bg)">
-                <div style={{ fontSize: 12, color: 'var(--text3)', marginBottom: 6 }}>Back Side</div>
-                <CardImage base64={c.back_image} url={c.back_image_url} cacheKey={`${c.id}_back`} alt="Card back" />
-              </DetailRow>
-            )}
-          </Section>
-        </>
-      )}
+      {/* Card images — replace either side (rescans and updates the card) */}
+      <SectionTitle>Card Images</SectionTitle>
+      <Section>
+        <DetailRow icon={<ImageIcon size={16} strokeWidth={2} />} bg="var(--action-neutral-bg)">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+            <div style={{ fontSize: 12, color: 'var(--text3)' }}>Front Side</div>
+            <ReplaceCardPhotoButton contactId={c.id} side="front" hasPhoto={Boolean(c.front_image || c.front_image_url)} compact />
+          </div>
+          {(c.front_image || c.front_image_url) && (
+            <CardImage key={`${c.front_image_url}|${c.front_image?.length ?? 0}`} base64={c.front_image} url={c.front_image_url} cacheKey={`${c.id}_front`} alt="Card front" />
+          )}
+        </DetailRow>
+        <DetailRow icon={<ImageIcon size={16} strokeWidth={2} />} bg="var(--action-neutral-bg)">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+            <div style={{ fontSize: 12, color: 'var(--text3)' }}>Back Side</div>
+            <ReplaceCardPhotoButton contactId={c.id} side="back" hasPhoto={Boolean(c.back_image || c.back_image_url)} compact />
+          </div>
+          {(c.back_image || c.back_image_url) && (
+            <CardImage key={`${c.back_image_url}|${c.back_image?.length ?? 0}`} base64={c.back_image} url={c.back_image_url} cacheKey={`${c.id}_back`} alt="Card back" />
+          )}
+        </DetailRow>
+      </Section>
 
       {/* Contact details */}
       <SectionTitle>Contact Details</SectionTitle>

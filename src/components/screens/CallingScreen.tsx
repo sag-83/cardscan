@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useScopedContacts } from '../../lib/scannerProfiles'
+import { ScannedByFilter } from '../ScannedByFilter'
 import {
   Ban,
   Building2,
@@ -107,7 +109,7 @@ function defaultCallbackDate(): string {
 }
 
 export function CallingScreen() {
-  const contacts = useStore((s) => s.contacts)
+  const contacts = useScopedContacts()
   const callLogs = useStore((s) => s.callLogs)
   const addCallLog = useStore((s) => s.addCallLog)
   const mergeCallLogs = useStore((s) => s.mergeCallLogs)
@@ -785,6 +787,7 @@ function SetupPanel({
 
       {open && (
         <div style={{ padding: '0 16px 14px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <ScannedByFilter compact />
           <div>
             <FieldLabel>Who to call</FieldLabel>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

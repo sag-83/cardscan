@@ -36,6 +36,7 @@ import { saveImage } from '../../lib/imageStore'
 import { demoScannedContact, IS_DEMO_MODE } from '../../lib/demo'
 import { STORE_MAX_WIDTH, STORE_QUALITY, THUMB_MAX_WIDTH, THUMB_QUALITY } from '../../lib/imageSizing'
 import type { Contact } from '../../types/contact'
+import { DEFAULT_SCANNER, normalizeProfile, useScannerProfiles } from '../../lib/scannerProfiles'
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024
 const MAX_PDF_BYTES = 6 * 1024 * 1024
@@ -137,6 +138,12 @@ export function ScanScreen() {
   const setDetailContactId = useStore((s) => s.setDetailContactId)
   const showToast = useStore((s) => s.showToast)
   const theme = useStore((s) => s.theme)
+  const scannerProfiles = useScannerProfiles()
+  const lastScanner = useStore((s) => s.lastScanner)
+  const setLastScanner = useStore((s) => s.setLastScanner)
+  /** Front scan waiting on "who's scanning?" — holds the source to open after the pick. */
+  const [askScanner, setAskScanner] = useState<'camera' | 'files' | null>(null)
+  const scannerRef = useRef<string>(lastScanner || DEFAULT_SCANNER)
   const liveContacts = () => useStore.getState().contacts
 
   const geminiKeys = [apiKey, apiKey2, apiKey3, ...ENV_GEMINI_KEYS]
@@ -189,7 +196,7 @@ export function ScanScreen() {
         return
       }
 
-      setPreviewCards([demoScannedContact()])
+      setPreviewCards([{ ...demoScannedContact(), scanned_by: scannerRef.current }])
       showToast('Demo mode: fake AI scan generated')
       return
     }
@@ -225,7 +232,7 @@ export function ScanScreen() {
 
   const handleFile = async (file: File, side: 'front' | 'back') => {
     if (IS_DEMO_MODE) {
-      setPreviewCards([demoScannedContact()])
+      setPreviewCards([{ ...demoScannedContact(), scanned_by: scannerRef.current }])
       showToast('Demo mode: file upload simulated')
       return
     }
@@ -359,6 +366,7 @@ export function ScanScreen() {
         return normalizeContact({
           ...blankContact(),
           id: uid(),
+          scanned_by: scannerRef.current || DEFAULT_SCANNER,
           name: scanText(rawStr(raw.name)),
           title: scanText(rawStr(raw.title)),
           company: scanText(rawStr(raw.company)),
@@ -653,6 +661,56 @@ export function ScanScreen() {
         }}
       />
 
+      {askScanner && createPortal(
+        <div
+          className="fixed inset-0 z-[1000] flex items-end justify-center bg-black/45 p-3 sm:items-center"
+          onClick={() => setAskScanner(null)}
+        >
+          <div
+            role="dialog"
+            aria-label="Who is scanning this card?"
+            className="w-full max-w-[420px] rounded-2xl border border-b2 bg-bg2 p-5 text-tx1 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="text-center text-[17px] font-extrabold">Who's scanning this card?</div>
+            <div className="mt-1 text-center text-[13px] text-tx3">
+              Tracks each person's outreach. Add people in Settings → Scanned by.
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              {scannerProfiles.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={`h-14 rounded-xl border text-[18px] font-extrabold ${
+                    p === normalizeProfile(lastScanner || DEFAULT_SCANNER)
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                      : 'border-b1 bg-bg3 text-tx1'
+                  }`}
+                  onClick={() => {
+                    const source = askScanner
+                    scannerRef.current = p
+                    setLastScanner(p)
+                    setAskScanner(null)
+                    // Same tap opens the camera / file picker (keeps the user gesture on iOS).
+                    startScan('front', source)
+                  }}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="mt-3 h-10 w-full rounded-xl text-[14px] font-semibold text-tx3"
+              onClick={() => setAskScanner(null)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
+
       <Card className="relative z-10 w-full max-w-[460px] border border-b2 bg-bg2 text-tx1 shadow-[0_10px_30px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_32px_rgba(0,0,0,0.45)] ring-0">
         <CardHeader className="pb-2 text-center">
           <div className="mx-auto mb-2 flex h-[52px] items-center justify-center text-[var(--accent)]">
@@ -669,7 +727,7 @@ export function ScanScreen() {
           <Button
             type="button"
             className="h-12 w-full rounded-[10px] border-0 bg-[var(--accent)] text-[15px] font-bold text-white shadow-none hover:bg-[var(--accent)]/90"
-            onClick={() => startScan('front')}
+            onClick={() => setAskScanner('camera')}
           >
             Scan Card (Front)
           </Button>
@@ -678,7 +736,7 @@ export function ScanScreen() {
             type="button"
             variant="outline"
             className="h-12 w-full rounded-[10px] border-b1 bg-bg3 text-[15px] font-bold text-tx1 shadow-none hover:bg-bg4"
-            onClick={() => startScan('front', 'files')}
+            onClick={() => setAskScanner('files')}
           >
             Choose Better Scan / Files
           </Button>

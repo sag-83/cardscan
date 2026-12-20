@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useScopedContacts } from '../../lib/scannerProfiles'
+import { ScannedByFilter } from '../ScannedByFilter'
 import { geocodeAddressPrecise } from '../../lib/preciseGeocode'
 import { isBuiltInHidden } from '../../lib/customStatuses'
 import { distinctCities, sameArea, sameCity } from '../../lib/tripText'
@@ -226,7 +228,10 @@ interface JourneyDest {
 
 export function TripScreen() {
   const isDesktop = useIsDesktop()
-  const contacts = useStore((s) => s.contacts)
+  const contacts = useScopedContacts()
+  /** Every card, ignoring "Scanned by" — for start/finish place search. */
+  const allContacts = useStore((s) => s.contacts)
+  const scannerFilter = useStore((s) => s.scannerFilter)
   const callLogs = useStore((s) => s.callLogs)
   const tripLogs = useStore((s) => s.tripLogs)
   const addTripLog = useStore((s) => s.addTripLog)
@@ -520,6 +525,9 @@ export function TripScreen() {
    * "no contacts match" that leaves the user guessing.
    */
   function explainEmptyScope(): string {
+    if (scannerFilter && !contacts.length) {
+      return `No cards scanned by ${scannerFilter} yet. Set “Scanned by” to Everyone to plan with all cards.`
+    }
     let rows = contacts
     const steps: Array<[string, (c: Contact) => boolean]> = [
       [`state ${filterState}`, (c) => cityCenterMode || !filterState || normalizeStateValue(c.state) === filterState],
@@ -570,7 +578,9 @@ export function TripScreen() {
         ? `All ${rows.length} matching contact${rows.length === 1 ? ' is' : 's are'} already visited or logged. Turn off “Skip logged visits” to include them.`
         : `All ${rows.length} matching contact${rows.length === 1 ? ' was' : 's were'} removed from this plan. Tap “Restore removed” to bring them back.`
     }
-    return 'No contacts match these filters.'
+    return scannerFilter
+      ? `None of ${scannerFilter}'s cards match these filters. Try “Scanned by: Everyone”.`
+      : 'No contacts match these filters.'
   }
 
   const run = async (overrides?: { reuseLast?: boolean; excluded?: string[]; quiet?: boolean }) => {
@@ -1219,7 +1229,7 @@ export function TripScreen() {
                     }
                   }}
                   onSubmit={() => void run()}
-                  contacts={contacts}
+                  contacts={allContacts}
                   placeholder="Address, city, ZIP, or customer name"
                   ariaLabel="Starting place"
                 />
@@ -1258,7 +1268,7 @@ export function TripScreen() {
                       customEnd: hit ? { label: hit.label, point: hit.point } : { label: s.customEnd.label },
                     }))}
                     onSubmit={() => void run()}
-                    contacts={contacts}
+                    contacts={allContacts}
                     placeholder="Address, city, ZIP, or customer name"
                     ariaLabel="Finishing place"
                   />
@@ -1267,6 +1277,7 @@ export function TripScreen() {
             )}
 
             <Group label="Which contacts">
+              <div style={{ marginBottom: 6 }}><ScannedByFilter compact /></div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <select
                   value={filterState}

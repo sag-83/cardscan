@@ -1,4 +1,6 @@
 import { memo, useRef, useState, useMemo, useEffect, type CSSProperties } from 'react'
+import { useScopedContacts } from '../../lib/scannerProfiles'
+import { ScannedByFilter } from '../ScannedByFilter'
 import { useCustomStatuses, useVisibleBuiltIns } from '../../lib/customStatuses'
 import {
   ArrowUpRight,
@@ -68,7 +70,7 @@ export function ContactsScreen() {
   const [nearMeLoading, setNearMeLoading] = useState(false)
   const [distances, setDistances] = useState<Map<string, number>>(new Map())
 
-  const contacts = useStore((s) => s.contacts)
+  const contacts = useScopedContacts()
   const detailContactId = useStore((s) => s.detailContactId)
   const setDetailContactId = useStore((s) => s.setDetailContactId)
   const setMenuContactId = useStore((s) => s.setMenuContactId)
@@ -250,6 +252,7 @@ export function ContactsScreen() {
             <Plus size={20} strokeWidth={2.5} aria-hidden />
           </button>
         </div>
+        <div style={{ marginBottom: 6 }}><ScannedByFilter compact /></div>
         <div style={{ display: 'flex', gap: 6 }}>
           <select value={filterStars} onChange={(e) => setFilterStars(Number(e.target.value))}
             style={{ ...dropdownStyle(filterStars > 0), flex: 0.8 }}>

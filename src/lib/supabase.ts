@@ -68,6 +68,9 @@ alter table contacts add column if not exists extra_addresses jsonb default '[]'
 alter table contacts add column if not exists front_thumb_url text default '';
 alter table contacts add column if not exists custom_statuses jsonb default '[]';
 alter table contacts add column if not exists hidden_statuses jsonb default '[]';
+-- Who scanned each card. Every card scanned before this existed was AG.
+alter table contacts add column if not exists scanned_by text default 'AG';
+update contacts set scanned_by = 'AG' where scanned_by is null or scanned_by = '';
 
 -- Shared app settings (custom status list, synced across devices)
 create table if not exists app_settings (
@@ -332,6 +335,7 @@ export function mapContactRow(row: Record<string, unknown> | Contact): Contact {
     is_old_customer: Boolean(r.is_old_customer ?? false),
     custom_statuses: asStringArray(r.custom_statuses),
     hidden_statuses: asStringArray(r.hidden_statuses),
+    scanned_by: String(r.scanned_by ?? '') || 'AG',
     followup_at: r.followup_at ? String(r.followup_at) : undefined,
     followup_note: String(r.followup_note ?? ''),
     created_at: String(r.created_at ?? new Date().toISOString()),
@@ -377,6 +381,7 @@ function sanitizeContactForDB(contact: Contact): Record<string, unknown> {
     is_old_customer: contact.is_old_customer ?? false,
     custom_statuses: contact.custom_statuses ?? [],
     hidden_statuses: contact.hidden_statuses ?? [],
+    scanned_by: contact.scanned_by || 'AG',
     sent_to_sheets:  contact.sent_to_sheets ?? false,
     followup_at:     contact.followup_at || null,
     followup_note:   contact.followup_note || '',
@@ -894,6 +899,32 @@ export async function saveCustomStatusListToDB(list: CustomStatusList): Promise<
     .upsert({ key: STATUS_SETTINGS_KEY, value: list, updated_at: new Date().toISOString() }, { onConflict: 'key' })
   if (error) {
     if (!isMissingTableError(error)) console.warn('saveCustomStatusList:', error.message)
+    return false
+  }
+  return true
+}
+
+// ─── Generic app setting (JSON by key, in app_settings) ─────────────────────
+
+export async function fetchAppSetting<T>(key: string): Promise<T | null> {
+  const sb = ensureSupabaseClient()
+  if (!sb) return null
+  const { data, error } = await sb.from('app_settings').select('value').eq('key', key).maybeSingle()
+  if (error) {
+    if (!isMissingTableError(error)) console.warn(`fetchAppSetting(${key}):`, error.message)
+    return null
+  }
+  return (data?.value ?? null) as T | null
+}
+
+export async function saveAppSetting(key: string, value: unknown): Promise<boolean> {
+  const sb = ensureSupabaseClient()
+  if (!sb) return false
+  const { error } = await sb
+    .from('app_settings')
+    .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' })
+  if (error) {
+    if (!isMissingTableError(error)) console.warn(`saveAppSetting(${key}):`, error.message)
     return false
   }
   return true

@@ -233,6 +233,7 @@ export function mergeContact(existing: Contact, incoming: Contact): Contact {
     is_old_customer: base.is_old_customer || other.is_old_customer,
     custom_statuses: mergeUniqueStrings(base.custom_statuses ?? [], other.custom_statuses ?? []),
     hidden_statuses: mergeUniqueStrings(base.hidden_statuses ?? [], other.hidden_statuses ?? []),
+    scanned_by: base.scanned_by || other.scanned_by || 'AG',
     followup_at: base.followup_at || other.followup_at,
     followup_note: base.followup_note || other.followup_note,
     scanned_at: base.scanned_at || other.scanned_at,

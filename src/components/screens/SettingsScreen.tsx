@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { ScannerProfilesPanel } from '../ScannerProfilesPanel'
 import {
   Bell,
   Camera,
@@ -624,6 +625,12 @@ export function SettingsScreen() {
             Separate Google Sheet for invoice ledger. Every PDF you generate is logged here automatically.
           </div>
         </div>
+      </SettingsGroup>
+
+      {/* Who scans cards */}
+      <SectionTitle>Scanned by</SectionTitle>
+      <SettingsGroup>
+        <ScannerProfilesPanel />
       </SettingsGroup>
 
       {/* Location for Near Me */}

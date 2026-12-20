@@ -1,4 +1,5 @@
 import { useState, useEffect, type ReactNode } from 'react'
+import { scannedBy } from '../lib/scannerProfiles'
 import {
   AlertTriangle,
   BarChart3,
@@ -422,6 +423,10 @@ export function ContactDetail() {
       <SectionTitle>Status</SectionTitle>
       <Section>
         <CustomStatusRows contact={c} />
+        <div style={{ display: 'flex', alignItems: 'center', padding: '11px 16px', borderTop: '1px solid var(--border2)', fontSize: 15 }}>
+          <div style={{ flex: 1 }}>Scanned by</div>
+          <div style={{ fontWeight: 800, color: 'var(--accent)' }}>{scannedBy(c)}</div>
+        </div>
         <FollowupDetailRow contact={c} onOpen={() => setFollowupContactId(c.id)} />
       </Section>
 

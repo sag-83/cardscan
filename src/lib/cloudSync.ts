@@ -127,6 +127,9 @@ export async function pullAndMergeFromCloud(store: CloudSyncStore): Promise<{
   void import('./customStatuses')
     .then((m) => m.syncCustomStatusesFromCloud())
     .catch(() => {})
+  void import('./scannerProfiles')
+    .then((m) => m.syncScannerProfilesFromCloud())
+    .catch(() => {})
 
   await reconcileInvoiceDeletions(cloudInvoices.map((i) => i.id))
 

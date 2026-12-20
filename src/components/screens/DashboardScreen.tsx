@@ -19,6 +19,8 @@ import { isInvoiceInCalendarMonth } from '../../lib/invoiceStats'
 import { itemDescriptionLabel } from '../../lib/invoiceFormUtils'
 import { uid } from '../../lib/utils'
 import { normalizeStateValue } from '../../lib/usStates'
+import { outreachByScanner, useScannerProfiles, useScopedContacts } from '../../lib/scannerProfiles'
+import { ScannedByFilter } from '../ScannedByFilter'
 
 function openWebAnalyticsDashboard() {
   const base = window.location.origin.replace(/\/$/, '')
@@ -53,7 +55,11 @@ function itemLabel(it: SavedInvoiceItem): string {
 type GroupStats = { key: string; total: number; customers: number; conversion: number }
 
 function StatsTab() {
-  const contacts = useStore((s) => s.contacts)
+  const contacts = useScopedContacts()
+  const allContacts = useStore((s) => s.contacts)
+  const scannerProfiles = useScannerProfiles()
+  const scannerFilter = useStore((s) => s.scannerFilter)
+  const outreach = useMemo(() => outreachByScanner(allContacts, scannerProfiles), [allContacts, scannerProfiles])
   const now = new Date()
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1)
 
@@ -99,11 +105,40 @@ function StatsTab() {
 
   return (
     <div style={{ padding: '16px 16px 24px' }}>
+      <div style={{ marginBottom: 10 }}><ScannedByFilter /></div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
         <StatCard label="Total Stores" value={String(totals.total)} />
         <StatCard label="Customers" value={String(totals.customers)} />
         <StatCard label="Conversion" value={pct(totals.overallConversion)} />
         <StatCard label="New This Month" value={String(totals.newThisMonth)} />
+      </div>
+      <Section title="Outreach by Person" />
+      <div style={{ background: 'var(--bg2)', border: '1px solid var(--border2)', borderRadius: 12, overflow: 'hidden' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '0.8fr 0.9fr 1fr 0.9fr 0.9fr', gap: 8, padding: '8px 12px', fontSize: 11, fontWeight: 700, color: 'var(--text3)', textTransform: 'uppercase' }}>
+          <div>Who</div><div>Scanned</div><div>Customers</div><div>Goods</div><div style={{ textAlign: 'right' }}>Conv.</div>
+        </div>
+        {outreach.map((row) => (
+          <div
+            key={row.profile}
+            style={{
+              display: 'grid', gridTemplateColumns: '0.8fr 0.9fr 1fr 0.9fr 0.9fr', gap: 8, padding: '10px 12px',
+              borderTop: '1px solid var(--border2)', alignItems: 'center', fontSize: 13,
+              background: scannerFilter === row.profile ? 'rgba(0,122,255,0.08)' : undefined,
+            }}
+          >
+            <div style={{ fontWeight: 800 }}>{row.profile}</div>
+            <div style={{ color: 'var(--text2)' }}>
+              {row.total}
+              {row.newThisMonth > 0 && <span style={{ color: 'var(--text3)', fontSize: 11 }}> (+{row.newThisMonth})</span>}
+            </div>
+            <div style={{ color: 'var(--text2)' }}>{row.customers}</div>
+            <div style={{ color: 'var(--text2)' }}>{row.goodsShown}</div>
+            <div style={{ fontWeight: 700, color: 'var(--accent)', textAlign: 'right' }}>{pct(row.conversion)}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ fontSize: 11.5, color: 'var(--text3)', marginTop: 6 }}>
+        (+N) = scanned this month. Cards from before “Scanned by” existed count as AG.
       </div>
       <Section title="Conversion by State" />
       <StatsTable rows={byState} emptyLabel="No state data yet" />

@@ -55,6 +55,8 @@ export interface Contact {
    * the row back on this card.
    */
   hidden_statuses?: string[]
+  /** Who scanned the card (profile initials, e.g. "AG" / "SG"). Missing = "AG" (all early cards). */
+  scanned_by?: string
   followup_at?: string
   followup_note?: string
   created_at: string

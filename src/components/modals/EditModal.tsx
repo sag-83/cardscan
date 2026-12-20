@@ -7,6 +7,7 @@ import { deleteImages } from '../../lib/imageStore'
 import { IS_DEMO_MODE } from '../../lib/demo'
 import { Contact } from '../../types/contact'
 import { ReplaceCardPhotoButton } from '../ReplaceCardPhotoButton'
+import { profilesInUse, scannedBy, useScannerProfiles } from '../../lib/scannerProfiles'
 
 const TEXT_FIELDS: { key: keyof Contact; label: string; type?: string }[] = [
   { key: 'name', label: 'Name' },
@@ -31,10 +32,15 @@ export function EditModal() {
   const showToast = useStore((s) => s.showToast)
 
   const [form, setForm] = useState<Contact | null>(null)
+  const scannerProfiles = useScannerProfiles()
+  const lastScanner = useStore((s) => s.lastScanner)
 
   useEffect(() => {
-    if (editModal) setForm({ ...editModal.contact })
-  }, [editModal])
+    if (!editModal) return
+    const c = editModal.contact
+    // A manually added card is credited to whoever scanned last on this device.
+    setForm({ ...c, scanned_by: c.scanned_by || (editModal.isNew ? lastScanner : '') || scannedBy(c) })
+  }, [editModal, lastScanner])
 
   if (!editModal || !form) return null
 
@@ -147,6 +153,33 @@ export function EditModal() {
             </div>
           </div>
         )}
+
+        {/* Scanned by — whose outreach this card counts toward */}
+        <div style={{ marginBottom: 14 }}>
+          <label style={labelStyle}>Scanned by</label>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {profilesInUse([form], scannerProfiles).map((p) => {
+              const on = scannedBy(form) === p
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => set('scanned_by', p)}
+                  aria-pressed={on}
+                  style={{
+                    minWidth: 64, height: 36, padding: '0 14px', borderRadius: 10, fontWeight: 800, fontSize: 14,
+                    cursor: 'pointer',
+                    border: on ? '1px solid var(--accent)' : '1px solid var(--border2)',
+                    background: on ? 'var(--accent)' : 'var(--bg3)',
+                    color: on ? '#fff' : 'var(--text)',
+                  }}
+                >
+                  {p}
+                </button>
+              )
+            })}
+          </div>
+        </div>
 
         {/* Simple text fields */}
         {TEXT_FIELDS.map(({ key, label, type }) => (

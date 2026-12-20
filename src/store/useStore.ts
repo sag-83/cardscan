@@ -35,6 +35,16 @@ interface AppState {
   customStatusList: CustomStatusList
   setCustomStatusList: (list: CustomStatusList) => void
 
+  // ─── Who scans cards (profile initials) ─────────────────────────
+  scannerProfiles: string[]
+  setScannerProfiles: (profiles: string[]) => void
+  /** Last profile picked on this device — preselected next scan. */
+  lastScanner: string
+  setLastScanner: (profile: string) => void
+  /** App-wide "Scanned by" filter ('' = everyone). Shared by every screen. */
+  scannerFilter: string
+  setScannerFilter: (profile: string) => void
+
   // ─── Cold-call log ───────────────────────────────────────────────
   callLogs: CallLog[]
   addCallLog: (log: CallLog) => void
@@ -176,6 +186,13 @@ export const useStore = create<AppState>()(
 
       customStatusList: EMPTY_STATUS_LIST,
       setCustomStatusList: (customStatusList) => set({ customStatusList }),
+
+      scannerProfiles: ['AG', 'SG'],
+      setScannerProfiles: (scannerProfiles) => set({ scannerProfiles }),
+      lastScanner: 'AG',
+      setLastScanner: (lastScanner) => set({ lastScanner }),
+      scannerFilter: '',
+      setScannerFilter: (scannerFilter) => set({ scannerFilter }),
 
       callLogs: [],
 
@@ -368,6 +385,9 @@ export const useStore = create<AppState>()(
       partialize: (s) => ({
         contacts: s.contacts,
         customStatusList: s.customStatusList,
+        scannerProfiles: s.scannerProfiles,
+        lastScanner: s.lastScanner,
+        scannerFilter: s.scannerFilter,
         callLogs: s.callLogs,
         tripLogs: s.tripLogs,
         savedItinerary: s.savedItinerary,

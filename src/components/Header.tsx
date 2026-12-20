@@ -1,4 +1,4 @@
-import { Contact, Download, Loader2, Moon, Share2, Sun, X } from 'lucide-react'
+import { Contact, Download, Loader2, Moon, QrCode, Share2, Sun, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTheme } from '../hooks/useTheme'
@@ -11,9 +11,13 @@ const CARD_PDF_URL = '/ak-gems-business-card.pdf'
 const CARD_IMAGE_URL = '/ak-gems-business-card.jpg'
 const CARD_FILE_NAME = 'AK Gems Inc - Amit Gandhi.pdf'
 const CARD_TITLE = 'AK Gems Inc. — Amit Gandhi'
+/** Contact QR (opens https://qr1.be/42V2VM) — crisp black-on-white so phones scan it fast. */
+const CONTACT_QR_URL = '/ak-gems-contact-qr.png'
 
 export function Header() {
   const [showCard, setShowCard] = useState(false)
+  const [showQr, setShowQr] = useState(false)
+  const [qrPressed, setQrPressed] = useState(false)
   const [pressed, setPressed] = useState(false)
   const [sharing, setSharing] = useState(false)
   const { theme, toggle } = useTheme()
@@ -30,7 +34,7 @@ export function Header() {
   const showCardButton = activeScreen === 'contacts'
 
   useEffect(() => {
-    if (!showCardButton) setShowCard(false)
+    if (!showCardButton) { setShowCard(false); setShowQr(false) }
   }, [showCardButton])
 
   useEffect(() => {
@@ -47,18 +51,18 @@ export function Header() {
   }, [showCardButton])
 
   useEffect(() => {
-    if (!showCard) return
+    if (!showCard && !showQr) return
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowCard(false)
+      if (e.key === 'Escape') { setShowCard(false); setShowQr(false) }
     }
     window.addEventListener('keydown', onKey)
     return () => {
       document.body.style.overflow = prevOverflow
       window.removeEventListener('keydown', onKey)
     }
-  }, [showCard])
+  }, [showCard, showQr])
 
   /**
    * Opens the phone's own share sheet with the card PDF attached — AirDrop,
@@ -140,6 +144,27 @@ export function Header() {
         {showCardButton && (
           <button
             type="button"
+            onClick={() => setShowQr(true)}
+            onPointerDown={() => setQrPressed(true)}
+            onPointerUp={() => setQrPressed(false)}
+            onPointerCancel={() => setQrPressed(false)}
+            style={{
+              width: 32, height: 32, borderRadius: '50%', border: 'none',
+              background: 'var(--bg3)', color: 'var(--text2)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              cursor: 'pointer', flexShrink: 0, transition: '0.12s',
+              transform: qrPressed ? 'scale(0.93)' : 'scale(1)',
+              boxShadow: qrPressed ? 'inset 0 0 0 2px rgba(0,122,255,0.35)' : 'none',
+            }}
+            aria-label="Show my QR code"
+            title="Show my QR code"
+          >
+            <QrCode size={18} strokeWidth={2.1} />
+          </button>
+        )}
+        {showCardButton && (
+          <button
+            type="button"
             onClick={() => void shareCard()}
             onPointerDown={() => setPressed(true)}
             onPointerUp={() => setPressed(false)}
@@ -170,6 +195,57 @@ export function Header() {
           </span>
         )}
       </div>
+
+      {showQr && showCardButton && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="My contact QR code"
+          onClick={() => setShowQr(false)}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 10000,
+            background: 'rgba(0,0,0,0.92)',
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14,
+            padding: 'max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))',
+            boxSizing: 'border-box', animation: 'fadeIn 0.18s ease', cursor: 'pointer',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setShowQr(false)}
+            aria-label="Close QR"
+            style={{
+              position: 'fixed',
+              top: 'max(16px, env(safe-area-inset-top))',
+              right: 'max(16px, env(safe-area-inset-right))',
+              width: 44, height: 44, borderRadius: '50%', border: 'none',
+              background: 'rgba(255,255,255,0.14)', color: '#fff',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              cursor: 'pointer', zIndex: 1,
+            }}
+          >
+            <X size={22} strokeWidth={2.25} />
+          </button>
+          <img
+            src={CONTACT_QR_URL}
+            alt="AK Gems Inc. contact QR code"
+            onClick={(e) => e.stopPropagation()}
+            draggable={false}
+            style={{
+              display: 'block', width: 'min(86vw, 420px)', height: 'auto',
+              maxHeight: 'min(76dvh, 420px)', aspectRatio: '1 / 1', objectFit: 'contain',
+              borderRadius: 16, background: '#fff', padding: 10,
+              // Keep modules razor-sharp when scaled up — easier for cameras.
+              imageRendering: 'pixelated',
+              boxShadow: '0 24px 64px rgba(0,0,0,0.45)', cursor: 'default', userSelect: 'none',
+            }}
+          />
+          <div style={{ color: 'rgba(255,255,255,0.8)', fontSize: 14, fontWeight: 700, letterSpacing: 0.3 }}>
+            AK Gems Inc. · Scan to save contact
+          </div>
+        </div>,
+        document.body,
+      )}
 
       {showCard && showCardButton && createPortal(
         <div

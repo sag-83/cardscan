@@ -14,6 +14,7 @@ import {
   geocodeContactLocation,
   geocodePostalCode,
   getCachedCityCoords,
+  streetWithoutUnit,
   type GeoPoint,
 } from './geocode'
 import { findBusinessPoint, loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
@@ -34,7 +35,14 @@ export interface CustomerMapPin {
 
 const PIN_CACHE_KEY = 'cs_map_pin_coords_v2'
 
-type PinCacheEntry = GeoPoint & { exact: boolean; savedAt: number }
+/** Where a pin came from. Entries without one predate the Census pass (OSM). */
+type PinSource = 'census' | 'google' | 'biz' | 'osm'
+type PinCacheEntry = GeoPoint & { exact: boolean; savedAt: number; source?: PinSource }
+
+/** Pins we trust as final — legacy OSM "exact" pins get re-placed by the Census. */
+function isAuthoritative(entry: PinCacheEntry | undefined): boolean {
+  return Boolean(entry?.exact && entry.source && entry.source !== 'osm')
+}
 
 function loadPinCache(): Map<string, PinCacheEntry> {
   try {
@@ -138,6 +146,74 @@ async function googleGeocode(query: string, signal?: AbortSignal): Promise<{ poi
   })
 }
 
+// ─── U.S. Census batch geocoder (via /api/geocode-batch) ────────────────────
+// Free, no key, street-level for US addresses, and up to 1000 per request —
+// so the whole library places in seconds instead of one-per-second lookups.
+
+const CENSUS_MISS_KEY = 'cs_census_miss_v1'
+/** Don't re-ask the Census about an address it couldn't match for this long. */
+const MISS_RETRY_MS = 14 * 24 * 60 * 60 * 1000
+/** An approximate pin from the slow fallback is reused this long before retrying. */
+const APPROX_RETRY_MS = 14 * 24 * 60 * 60 * 1000
+const CENSUS_CHUNK = 400
+
+function loadMissMap(): Map<string, number> {
+  try {
+    const raw = localStorage.getItem(CENSUS_MISS_KEY)
+    return raw ? new Map(JSON.parse(raw) as [string, number][]) : new Map()
+  } catch {
+    return new Map()
+  }
+}
+const censusMisses = loadMissMap()
+function saveMissMap() {
+  try { localStorage.setItem(CENSUS_MISS_KEY, JSON.stringify([...censusMisses.entries()])) } catch { /* quota */ }
+}
+
+let censusUnavailable = false
+
+async function censusBatch(
+  contacts: Contact[],
+  signal?: AbortSignal,
+): Promise<Map<string, GeoPoint>> {
+  const hits = new Map<string, GeoPoint>()
+  if (censusUnavailable || !contacts.length) return hits
+  for (let i = 0; i < contacts.length; i += CENSUS_CHUNK) {
+    if (signal?.aborted) break
+    const chunk = contacts.slice(i, i + CENSUS_CHUNK)
+    try {
+      const res = await fetch('/api/geocode-batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          rows: chunk.map((c) => ({
+            id: c.id,
+            street: streetWithoutUnit(c.address ?? '') || (c.address ?? ''),
+            city: c.city ?? '',
+            state: c.state ?? '',
+            zip: c.zip ?? '',
+          })),
+        }),
+      })
+      // Local dev (no /api) or the function isn't deployed — use fallbacks.
+      if (res.status === 404 || res.status === 405) { censusUnavailable = true; break }
+      if (!res.ok) continue
+      const data = await res.json() as { results?: Record<string, { lat: number; lng: number }> }
+      const results = data.results ?? {}
+      for (const c of chunk) {
+        const r = results[c.id]
+        if (r && Number.isFinite(r.lat) && Number.isFinite(r.lng)) hits.set(c.id, { lat: r.lat, lng: r.lng })
+        else censusMisses.set(cacheKey(c), Date.now())
+      }
+    } catch {
+      if (signal?.aborted) break
+    }
+  }
+  saveMissMap()
+  return hits
+}
+
 async function refineStreetPin(
   c: Contact,
   signal?: AbortSignal,
@@ -148,6 +224,11 @@ async function refineStreetPin(
   const key = cacheKey(c)
   const cached = pinCache.get(key)
   if (cached?.exact) return { point: cached, exact: true }
+  // Already tried recently and only got an approximate spot — don't hammer the
+  // slow geocoder again on every map open (that was the endless "refining").
+  if (cached && Date.now() - (cached.savedAt ?? 0) < APPROX_RETRY_MS) {
+    return { point: { lat: cached.lat, lng: cached.lng }, exact: false }
+  }
 
   const query = addressLine(c)
   if (!query) return null
@@ -158,14 +239,14 @@ async function refineStreetPin(
     const biz = await findBusinessPoint(c)
     if (!biz) return null
     const point = { lat: biz.lat, lng: biz.lng }
-    pinCache.set(key, { ...point, exact: true, savedAt: Date.now() })
+    pinCache.set(key, { ...point, exact: true, savedAt: Date.now(), source: 'biz' })
     return { point, exact: true }
   }
 
   // Prefer Google when available — much more accurate for US street addresses.
   const googleHit = await googleGeocode(query, signal)
   if (googleHit) {
-    pinCache.set(key, { ...googleHit.point, exact: googleHit.exact, savedAt: Date.now() })
+    pinCache.set(key, { ...googleHit.point, exact: googleHit.exact, savedAt: Date.now(), source: 'google' })
     return googleHit
   }
 
@@ -176,6 +257,7 @@ async function refineStreetPin(
     ...hit.point,
     exact: !hit.approximate,
     savedAt: Date.now(),
+    source: 'osm',
   })
   return { point: hit.point, exact: !hit.approximate }
 }
@@ -263,6 +345,28 @@ export async function resolveCustomerMapPins(
     if (groupIdx === 1 || groupIdx % 4 === 0 || groupIdx === groupCount) publish()
   }
   publish()
+
+  // ── Phase 1.5: Census batch for every street address not yet exact ──────
+  const forCensus = pool.filter((c) => {
+    if (!(c.address ?? '').trim() || !hasTownInfo(c)) return false
+    if (isAuthoritative(pinCache.get(cacheKey(c)))) return false
+    const missedAt = censusMisses.get(cacheKey(c))
+    return !(missedAt && Date.now() - missedAt < MISS_RETRY_MS)
+  })
+  if (forCensus.length && !signal?.aborted) {
+    onProgress?.(0, forCensus.length, 'Placing street addresses…')
+    const hits = await censusBatch(forCensus, signal)
+    for (const c of forCensus) {
+      const point = hits.get(c.id)
+      if (!point) continue
+      pinCache.set(cacheKey(c), { ...point, exact: true, savedAt: Date.now(), source: 'census' })
+      byId.set(c.id, toPin(c, point, false))
+    }
+    if (hits.size) {
+      savePinCache(pinCache)
+      publish()
+    }
+  }
 
   // ── Phase 2: street-level for every contact with a street line ──────────
   // Customers first (the pins the rep cares about most), then the rest.

@@ -12,6 +12,7 @@ import {
   Flag,
   Plus,
   Search,
+  LocateFixed,
   Sun,
   X,
 } from 'lucide-react'
@@ -26,6 +27,7 @@ import {
   type CustomerMapPin,
 } from '../lib/customerMapPins'
 import { contactSearchScore } from '../lib/tripText'
+import { useLiveLocation } from '../hooks/useLiveLocation'
 import {
   buildBoundaryLayers,
   type BoundaryFilter,
@@ -145,6 +147,10 @@ export function TripMapPanel({
   const routeLayerRef = useRef<L.LayerGroup | null>(null)
   const boundaryLayerRef = useRef<L.LayerGroup | null>(null)
   const homeLayerRef = useRef<L.LayerGroup | null>(null)
+  const meLayerRef = useRef<L.LayerGroup | null>(null)
+  const meMarkerRef = useRef<L.Marker | null>(null)
+  const meCircleRef = useRef<L.Circle | null>(null)
+  const followMeRef = useRef(false)
   const zoomCtrlRef = useRef<L.Control.Zoom | null>(null)
   const onHomeResolvedRef = useRef(onHomeResolved)
   onHomeResolvedRef.current = onHomeResolved
@@ -303,6 +309,7 @@ export function TripMapPanel({
     routeLayerRef.current = L.layerGroup().addTo(map)
     boundaryLayerRef.current = L.layerGroup().addTo(map)
     homeLayerRef.current = L.layerGroup().addTo(map)
+    meLayerRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
 
     zoomCtrlRef.current = L.control.zoom({ position: 'bottomright' })
@@ -322,6 +329,9 @@ export function TripMapPanel({
       routeLayerRef.current = null
       boundaryLayerRef.current = null
       homeLayerRef.current = null
+      meLayerRef.current = null
+      meMarkerRef.current = null
+      meCircleRef.current = null
       zoomCtrlRef.current = null
     }
   }, [])
@@ -658,6 +668,62 @@ export function TripMapPanel({
     return () => { cancelled = true }
   }, [homePlace?.label, homePlace?.point?.lat, homePlace?.point?.lng])
 
+  // ── You are here: blue dot + direction arrow, like Google / Apple Maps ──
+  const live = useLiveLocation(active)
+  const [locating, setLocating] = useState(false)
+
+  useEffect(() => {
+    const layer = meLayerRef.current
+    const loc = live.location
+    if (!layer || !loc) return
+    const latlng: L.LatLngExpression = [loc.lat, loc.lng]
+    const arrow = loc.heading === null
+      ? ''
+      : `<div style="position:absolute;left:50%;top:50%;width:0;height:0;transform:translate(-50%,-50%) rotate(${Math.round(loc.heading)}deg);">
+           <div style="position:absolute;left:-9px;top:-27px;width:0;height:0;border-left:9px solid transparent;border-right:9px solid transparent;border-bottom:16px solid rgba(10,132,255,0.9);filter:drop-shadow(0 0 2px rgba(0,0,0,0.35));"></div>
+         </div>`
+    const html = `<div style="position:relative;width:44px;height:44px;">
+        ${arrow}
+        <div style="position:absolute;left:50%;top:50%;width:18px;height:18px;transform:translate(-50%,-50%);border-radius:50%;background:#0a84ff;border:3px solid #fff;box-shadow:0 0 0 6px rgba(10,132,255,0.22),0 1px 4px rgba(0,0,0,0.4);"></div>
+      </div>`
+    const icon = L.divIcon({ className: '', html, iconSize: [44, 44], iconAnchor: [22, 22] })
+    if (!meMarkerRef.current) {
+      meMarkerRef.current = L.marker(latlng, { icon, interactive: false, zIndexOffset: 1000, keyboard: false }).addTo(layer)
+      meMarkerRef.current.bindTooltip('You are here', { direction: 'top', offset: [0, -14] })
+    } else {
+      meMarkerRef.current.setLatLng(latlng)
+      meMarkerRef.current.setIcon(icon)
+    }
+    const radius = Math.min(loc.accuracy || 0, 2000)
+    if (!meCircleRef.current) {
+      meCircleRef.current = L.circle(latlng, {
+        radius, interactive: false, color: '#0a84ff', weight: 1, opacity: 0.4, fillColor: '#0a84ff', fillOpacity: 0.1,
+      }).addTo(layer)
+    } else {
+      meCircleRef.current.setLatLng(latlng)
+      meCircleRef.current.setRadius(radius)
+    }
+    if (followMeRef.current) {
+      followMeRef.current = false
+      mapRef.current?.flyTo(latlng, Math.max(mapRef.current.getZoom(), 14), { duration: 0.6 })
+    }
+  }, [live.location])
+
+  const locateMe = async () => {
+    setLocating(true)
+    try {
+      const ok = await live.start()
+      if (!ok) return
+      if (live.location) {
+        mapRef.current?.flyTo([live.location.lat, live.location.lng], Math.max(mapRef.current.getZoom(), 14), { duration: 0.6 })
+      } else {
+        followMeRef.current = true
+      }
+    } finally {
+      setLocating(false)
+    }
+  }
+
   const applyPick = (pin: CustomerMapPin, role: 'start' | 'end' | 'via') => {
     const pick = toPick(pin)
     if (role === 'start') onPickStart?.(pick)
@@ -965,6 +1031,36 @@ export function TripMapPanel({
             zIndex: 1,
           }}
         />
+
+        {/* Locate me — sits above the +/- zoom control. */}
+        <button
+          type="button"
+          onClick={() => void locateMe()}
+          aria-label="Show my location"
+          title={live.error || 'Show my location'}
+          style={{
+            position: 'absolute', right: 10, bottom: 96, zIndex: 560,
+            width: 36, height: 36, borderRadius: 8,
+            border: '2px solid rgba(0,0,0,0.2)', background: '#fff',
+            color: live.location ? '#0a84ff' : '#333',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            cursor: 'pointer', boxShadow: '0 1px 5px rgba(0,0,0,0.25)',
+          }}
+        >
+          {locating
+            ? <Loader2 className="size-4 animate-spin" aria-hidden />
+            : <LocateFixed className="size-4" aria-hidden />}
+        </button>
+        {live.error && (
+          <div style={{
+            position: 'absolute', right: 52, bottom: 96, zIndex: 560, maxWidth: 240,
+            padding: '6px 9px', borderRadius: 8, background: 'var(--bg2)',
+            border: '1px solid var(--border)', color: 'var(--text2)',
+            fontSize: 11.5, fontWeight: 600, lineHeight: 1.35,
+          }}>
+            {live.error}
+          </div>
+        )}
 
         {loading && (
           <div style={{

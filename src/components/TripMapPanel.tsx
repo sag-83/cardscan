@@ -300,16 +300,20 @@ export function TripMapPanel({
     let customer = 0
     let prospect = 0
     let goods = 0
+    let goodsCustomers = 0
     const byStatus = new Map<string, number>()
     for (const c of contacts) {
       if (c.is_customer) customer++
       else prospect++
-      if (c.visited) goods++
+      if (c.visited) {
+        goods++
+        if (c.is_customer) goodsCustomers++
+      }
       for (const id of c.custom_statuses ?? []) byStatus.set(id, (byStatus.get(id) ?? 0) + 1)
     }
     let exact = 0
     for (const p of pins) if (!p.approximate) exact++
-    return { customer, prospect, goods, byStatus, all: contacts.length, exact, placed: pins.length }
+    return { customer, prospect, goods, goodsCustomers, goodsProspects: goods - goodsCustomers, byStatus, all: contacts.length, exact, placed: pins.length }
   }, [contacts, pins])
 
   /** Cards that have no pin yet (no usable address, or it couldn't be found). */
@@ -998,7 +1002,10 @@ export function TripMapPanel({
         />
         <FilterChip
           active={filter === 'goods'}
-          label={compact ? `Goods ${counts.goods}` : `Goods shown (${counts.goods})`}
+          label={compact
+            ? `Goods ${counts.goods} (${counts.goodsCustomers}c · ${counts.goodsProspects}n)`
+            : `Goods shown ${counts.goods} (${counts.goodsCustomers} customers · ${counts.goodsProspects} non-customers)`}
+          title={`${counts.goods} cards have Showed Goods on: ${counts.goodsCustomers} are customers, ${counts.goodsProspects} are non-customers. They're already counted in Customers / Non-customers.`}
           color={GOODS_COLOR}
           compact={compact}
           onClick={() => onFilterChange(filter === 'goods' ? 'all' : 'goods')}
@@ -1406,8 +1413,9 @@ export function TripMapPanel({
 }
 
 function FilterChip({
-  active, label, color, onClick, compact, onRemove,
+  active, label, color, onClick, compact, onRemove, title,
 }: {
+  title?: string
   active: boolean
   label: string
   color?: string
@@ -1441,6 +1449,7 @@ function FilterChip({
     <button
       type="button"
       onClick={onClick}
+      title={title}
       style={{
         flexShrink: 0,
         padding: compact ? '4px 8px' : '6px 10px',

@@ -28,6 +28,17 @@ import {
   reconcilePins
 } from '../lib/customerMapPins'
 import { contactSearchScore } from '../lib/tripText'
+import { useCustomStatuses } from '../lib/customStatuses'
+import {
+  CUSTOMER_COLOR,
+  GOODS_COLOR,
+  PROSPECT_COLOR,
+  contactMatchesMapFilter,
+  mapPinColor,
+  statusFilter,
+  useMapStatusChips,
+  type TripMapFilter,
+} from '../lib/mapStatusLayers'
 import { geocodeAddressPrecise } from '../lib/preciseGeocode'
 import { useLiveLocation } from '../hooks/useLiveLocation'
 import { createBaseLayers, loadBaseMapKind, saveBaseMapKind, setBaseMap, type BaseMapKind } from '../lib/mapTiles'
@@ -36,12 +47,10 @@ import {
   type BoundaryFilter,
 } from '../lib/mapBoundaries'
 
-export type TripMapFilter = 'all' | 'customer' | 'prospect'
+export type { TripMapFilter }
 /** Tap a pin to apply this role without opening the sheet first. */
 export type TripMapTapMode = 'pick' | 'start' | 'end' | 'via'
 
-const CUSTOMER_COLOR = '#34c759'
-const PROSPECT_COLOR = '#ff9500'
 const HIGHLIGHT_COLOR = '#007aff'
 const START_COLOR = '#30d158'
 const END_COLOR = '#ff453a'
@@ -236,11 +245,33 @@ export function TripMapPanel({
     return `${contacts.length}:${h}`
   }, [contacts])
 
+  const contactById = useMemo(() => new Map(contacts.map((c) => [c.id, c])), [contacts])
+  const allStatuses = useCustomStatuses()
+  const { chips: statusChips, add: addStatusChip, remove: removeStatusChip } = useMapStatusChips()
+  /** Chips whose status still exists (a status deleted elsewhere drops off). */
+  const liveChips = useMemo(
+    () => statusChips.filter((ch) => allStatuses.some((st) => st.id === ch.id)),
+    [statusChips, allStatuses],
+  )
+  // A layer that's no longer on the bar can't stay selected.
+  useEffect(() => {
+    if (filter.startsWith('status:') && !liveChips.some((ch) => statusFilter(ch.id) === filter)) onFilterChange('all')
+  }, [filter, liveChips, onFilterChange])
+  const matchesFilter = (contactId: string) => {
+    const c = contactById.get(contactId)
+    return c ? contactMatchesMapFilter(c, filter) : filter === 'all'
+  }
+
   // Search never hides pins — it lists matches to jump to. Only the
-  // Customer / Non-customer chip filters what's drawn.
+  // layer chips (Customers, Goods shown, added statuses…) filter what's drawn.
   const visible = useMemo(
-    () => (filter === 'all' ? pins : pins.filter((p) => p.kind === filter)),
-    [pins, filter],
+    () => (filter === 'all'
+      ? pins
+      : pins.filter((p) => {
+        const c = contactById.get(p.contactId)
+        return c ? contactMatchesMapFilter(c, filter) : false
+      })),
+    [pins, filter, contactById],
   )
 
   const pinById = useMemo(() => new Map(pins.map((p) => [p.contactId, p])), [pins])
@@ -268,13 +299,17 @@ export function TripMapPanel({
   const counts = useMemo(() => {
     let customer = 0
     let prospect = 0
+    let goods = 0
+    const byStatus = new Map<string, number>()
     for (const c of contacts) {
       if (c.is_customer) customer++
       else prospect++
+      if (c.visited) goods++
+      for (const id of c.custom_statuses ?? []) byStatus.set(id, (byStatus.get(id) ?? 0) + 1)
     }
     let exact = 0
     for (const p of pins) if (!p.approximate) exact++
-    return { customer, prospect, all: contacts.length, exact, placed: pins.length }
+    return { customer, prospect, goods, byStatus, all: contacts.length, exact, placed: pins.length }
   }, [contacts, pins])
 
   /** Cards that have no pin yet (no usable address, or it couldn't be found). */
@@ -453,7 +488,7 @@ export function TripMapPanel({
                 : '#fff'
       const fill = dayMeta
         ? dayMeta.color
-        : pin.kind === 'customer' ? CUSTOMER_COLOR : PROSPECT_COLOR
+        : mapPinColor(contactById.get(pin.contactId), filter, liveChips)
       const marker = L.circleMarker([pin.point.lat, pin.point.lng], {
         radius: isStart || isEnd || isVia || dayMeta || highlighted ? 10 : pin.kind === 'customer' ? 8 : 7,
         color: ring,
@@ -509,7 +544,7 @@ export function TripMapPanel({
       map.fitBounds(bounds.pad(0.12), { maxZoom: 11, animate: false })
       fittedRef.current = true
     }
-  }, [visible, highlightIds, routeMarks, selectedStopIds, dayColorByContact])
+  }, [visible, highlightIds, routeMarks, selectedStopIds, dayColorByContact, contactById, filter, liveChips])
 
   // Draw colored day paths once pins exist (order follows itinerary stop list).
   useEffect(() => {
@@ -831,7 +866,7 @@ export function TripMapPanel({
   const openSearchHit = async (contact: Contact) => {
     const existing = pinById.get(contact.id)
     if (existing) {
-      if (filter !== 'all' && existing.kind !== filter) onFilterChange('all')
+      if (!matchesFilter(existing.contactId)) onFilterChange('all')
       setSelected(existing)
       mapRef.current?.flyTo([existing.point.lat, existing.point.lng], 14, { duration: 0.6 })
       setQuery('')
@@ -845,7 +880,7 @@ export function TripMapPanel({
         return
       }
       setPins((prev) => [...prev.filter((p) => p.contactId !== pin.contactId), pin])
-      if (filter !== 'all' && pin.kind !== filter) onFilterChange('all')
+      if (!matchesFilter(pin.contactId)) onFilterChange('all')
       setSelected(pin)
       mapRef.current?.flyTo([pin.point.lat, pin.point.lng], 14, { duration: 0.6 })
       setQuery('')
@@ -961,6 +996,64 @@ export function TripMapPanel({
           compact={compact}
           onClick={() => onFilterChange('prospect')}
         />
+        <FilterChip
+          active={filter === 'goods'}
+          label={compact ? `Goods ${counts.goods}` : `Goods shown (${counts.goods})`}
+          color={GOODS_COLOR}
+          compact={compact}
+          onClick={() => onFilterChange(filter === 'goods' ? 'all' : 'goods')}
+        />
+        {liveChips.map((ch) => {
+          const st = allStatuses.find((x) => x.id === ch.id)!
+          const value = statusFilter(ch.id)
+          return (
+            <FilterChip
+              key={ch.id}
+              active={filter === value}
+              label={`${st.label} ${compact ? '' : '('}${counts.byStatus.get(ch.id) ?? 0}${compact ? '' : ')'}`}
+              color={ch.color}
+              compact={compact}
+              onClick={() => onFilterChange(filter === value ? 'all' : value)}
+              onRemove={() => {
+                if (filter === value) onFilterChange('all')
+                removeStatusChip(ch.id)
+              }}
+            />
+          )
+        })}
+        {allStatuses.some((st) => !liveChips.some((ch) => ch.id === st.id)) && (
+          <label
+            title="Show one of your statuses on the map in its own color"
+            style={{
+              position: 'relative', flexShrink: 0, display: 'inline-flex', alignItems: 'center',
+              padding: compact ? '4px 8px' : '6px 10px', borderRadius: 99, cursor: 'pointer',
+              fontSize: compact ? 11 : 11.5, fontWeight: 750, whiteSpace: 'nowrap',
+              border: '1.5px dashed var(--border)', background: 'var(--bg3)', color: 'var(--accent)',
+            }}
+          >
+            + Status
+            <select
+              aria-label="Add a status to the map"
+              value=""
+              onChange={(e) => {
+                const id = e.target.value
+                if (!id) return
+                addStatusChip(id)
+                onFilterChange(statusFilter(id))
+              }}
+              style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer', width: '100%' }}
+            >
+              <option value="">Add a status…</option>
+              {allStatuses
+                .filter((st) => !liveChips.some((ch) => ch.id === st.id))
+                .map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.label} ({counts.byStatus.get(st.id) ?? 0})
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
         {!loading && unplaced.length > 0 && (
           <FilterChip
             active={showUnplaced}
@@ -1313,14 +1406,37 @@ export function TripMapPanel({
 }
 
 function FilterChip({
-  active, label, color, onClick, compact,
+  active, label, color, onClick, compact, onRemove,
 }: {
   active: boolean
   label: string
   color?: string
   onClick: () => void
   compact?: boolean
+  /** Shows a small × that takes this chip off the bar. */
+  onRemove?: () => void
 }) {
+  if (onRemove) {
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+        <FilterChip active={active} label={label} color={color} onClick={onClick} compact={compact} />
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label={`Remove ${label} from the map`}
+          title="Remove from the map bar"
+          style={{
+            marginLeft: -6, width: 18, height: 18, borderRadius: 99, flexShrink: 0,
+            border: '1px solid var(--border)', background: 'var(--bg2)', color: 'var(--text3)',
+            fontSize: 11, lineHeight: 1, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+            alignSelf: 'flex-start',
+          }}
+        >
+          ×
+        </button>
+      </span>
+    )
+  }
   return (
     <button
       type="button"

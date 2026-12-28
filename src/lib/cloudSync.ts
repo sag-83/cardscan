@@ -145,7 +145,11 @@ export async function pullAndMergeFromCloud(store: CloudSyncStore): Promise<{
     .then((m) => m.syncScannerProfilesFromCloud())
     .catch(() => {})
   void import('./storeLeads')
-    .then((m) => Promise.all([m.syncLeadUserState(), m.syncMapsKeyFromCloud(), m.syncPlacesUsage()]))
+    .then((m) => Promise.all([m.syncLeadUserState(), m.syncMapsKeyFromCloud(), m.syncPlacesUsage(), m.shareLocalStateLeads()]))
+    .catch(() => {})
+  // Map pin spots: a new device shows every pin at once instead of re-placing ~800 cards.
+  void import('./customerMapPins')
+    .then((m) => m.syncPinCacheFromCloud())
     .catch(() => {})
 
   await reconcileInvoiceDeletions(cloudInvoices.map((i) => i.id))

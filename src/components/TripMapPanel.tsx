@@ -25,7 +25,8 @@ import {
   resolveCustomerMapPins,
   resolveSinglePin,
   type CustomerMapPin,
-  reconcilePins
+  reconcilePins,
+  PIN_CACHE_EVENT,
 } from '../lib/customerMapPins'
 import { contactSearchScore } from '../lib/tripText'
 import { useCustomStatuses } from '../lib/customStatuses'
@@ -286,6 +287,13 @@ export function TripMapPanel({
     }
     return `${contacts.length}:${h}`
   }, [contacts])
+  // Pin spots arriving from another device → redraw with them.
+  const [pinCacheVersion, setPinCacheVersion] = useState(0)
+  useEffect(() => {
+    const bump = () => setPinCacheVersion((v) => v + 1)
+    window.addEventListener(PIN_CACHE_EVENT, bump)
+    return () => window.removeEventListener(PIN_CACHE_EVENT, bump)
+  }, [])
 
   const contactById = useMemo(() => new Map(contacts.map((c) => [c.id, c])), [contacts])
   const allStatuses = useCustomStatuses()
@@ -378,7 +386,8 @@ export function TripMapPanel({
   const hasMapsKey = useMemo(() => mapsKeyAvailable() || Boolean(mapsApiKey.trim()), [mapsApiKey])
   const leadUser = useLeadUserState()
   const placesUsage = usePlacesUsage()
-  const [showLeads, setShowLeads] = useState(() => localStorage.getItem('cs_trip_show_leads_v1') === '1')
+  // Grey pins show by default whenever a state has been searched (any device).
+  const [showLeads, setShowLeads] = useState(() => localStorage.getItem('cs_trip_show_leads_v1') !== '0')
   const [leadsOpen, setLeadsOpen] = useState(false)
   const [leadState, setLeadState] = useState(() => (
     localStorage.getItem('cs_trip_leads_state_v1') || normalizeStateValue(boundaryFilter.state) || 'NJ'
@@ -541,7 +550,7 @@ export function TripMapPanel({
     })()
 
     return () => controller.abort()
-  }, [contactKey])
+  }, [contactKey, pinCacheVersion])
 
   useEffect(() => {
     if (!pins.length && !loading) {

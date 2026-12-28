@@ -20,6 +20,7 @@ import {
   type GeoPoint,
 } from './geocode'
 import { findBusinessPoint, loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
+import { fetchAppSetting, saveAppSetting } from './supabase'
 
 export type MapPinKind = 'customer' | 'prospect'
 
@@ -66,6 +67,67 @@ function savePinCache(cache: Map<string, PinCacheEntry>) {
     }
     localStorage.setItem(PIN_CACHE_KEY, JSON.stringify([...cache.entries()]))
   } catch { /* private mode */ }
+  schedulePinCachePush()
+}
+
+// ─── Shared with every device (app_settings) ──────────────────────────────
+// Placing ~800 cards takes a new device a long while (free geocoders allow
+// about one lookup a second), so the finished spots are kept in the cloud and
+// a new laptop / phone shows every pin straight away.
+
+const PIN_CACHE_SETTING = 'map_pin_cache'
+export const PIN_CACHE_EVENT = 'cs-pin-cache-updated'
+
+/** Higher = more trustworthy spot for the same address. */
+function pinRank(e: PinCacheEntry | undefined): number {
+  if (!e) return -1
+  const src = e.source === 'building' ? 4 : e.source === 'google' || e.source === 'biz' ? 3 : e.source === 'census' ? 2 : 1
+  return (e.exact ? 10 : 0) + src
+}
+
+/** Fold `incoming` into `into`; true if anything in `into` improved. */
+function mergePinEntries(into: Map<string, PinCacheEntry>, incoming: [string, PinCacheEntry][]): boolean {
+  let changed = false
+  for (const [key, e] of incoming) {
+    if (!e || typeof e.lat !== 'number' || typeof e.lng !== 'number') continue
+    const mine = into.get(key)
+    const better = pinRank(e) > pinRank(mine)
+      || (pinRank(e) === pinRank(mine) && (e.savedAt ?? 0) > (mine?.savedAt ?? 0) && (mine?.lat !== e.lat || mine?.lng !== e.lng))
+    if (better) {
+      into.set(key, e)
+      changed = true
+    }
+  }
+  return changed
+}
+
+let pinPushTimer: ReturnType<typeof setTimeout> | null = null
+function schedulePinCachePush() {
+  if (typeof window === 'undefined') return
+  if (pinPushTimer) clearTimeout(pinPushTimer)
+  pinPushTimer = setTimeout(() => { void pushPinCache() }, 8000)
+}
+
+async function pushPinCache(): Promise<void> {
+  const cloud = await fetchAppSetting<[string, PinCacheEntry][]>(PIN_CACHE_SETTING)
+  const merged = new Map(Array.isArray(cloud) ? cloud : [])
+  const cloudBefore = merged.size
+  const improved = mergePinEntries(merged, [...pinCache.entries()])
+  if (improved || merged.size !== cloudBefore) await saveAppSetting(PIN_CACHE_SETTING, [...merged.entries()])
+}
+
+/**
+ * Take the cloud's pin spots (better / newer ones win). Fires PIN_CACHE_EVENT
+ * when this device learned something, so open maps redraw with them.
+ */
+export async function syncPinCacheFromCloud(): Promise<void> {
+  const cloud = await fetchAppSetting<[string, PinCacheEntry][]>(PIN_CACHE_SETTING)
+  if (Array.isArray(cloud) && mergePinEntries(pinCache, cloud)) {
+    try { localStorage.setItem(PIN_CACHE_KEY, JSON.stringify([...pinCache.entries()])) } catch { /* quota */ }
+    window.dispatchEvent(new Event(PIN_CACHE_EVENT))
+  }
+  // This device may know spots the cloud doesn't yet.
+  schedulePinCachePush()
 }
 
 const pinCache = loadPinCache()

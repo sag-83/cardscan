@@ -187,6 +187,13 @@ export async function syncStateLeadsFromCloud(stateRaw: string): Promise<LoadedS
   return merged.google || merged.osm ? combine(merged) : null
 }
 
+/** Upload every state this device has searched that the cloud is behind on. */
+export async function shareLocalStateLeads(): Promise<void> {
+  for (const state of await listLoadedStates()) {
+    await syncStateLeadsFromCloud(state).catch(() => null)
+  }
+}
+
 /** States with shops saved on this device. */
 export async function listLoadedStates(): Promise<string[]> {
   try {

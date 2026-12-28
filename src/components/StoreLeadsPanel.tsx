@@ -72,6 +72,7 @@ export function StoreLeadsPanel({
       </div>
 
       {hasKey && <UsageMeter usage={usage} />}
+      {hasKey && <SearchMathHelp data={data} />}
 
       {busy ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700, color: 'var(--text2)' }}>
@@ -365,9 +366,11 @@ function btn(primary: boolean): CSSProperties {
   }
 }
 
+export interface LeadRunNote { tone: 'done' | 'info' | 'error'; text: string }
+
 /** One line under the map chips while grey pins are on: progress + free searches left. */
 export function LeadsStrip({
-  state, stats, data, usage, busy, hasKey, onContinue, onOpen,
+  state, stats, data, usage, busy, hasKey, note, compact, onContinue, onOpen,
 }: {
   state: string
   stats: LeadStats | null
@@ -375,47 +378,104 @@ export function LeadsStrip({
   usage: GoogleUsage
   busy: { source: LeadSource; progress?: FetchProgress } | null
   hasKey: boolean
+  note: LeadRunNote | null
+  compact?: boolean
   onContinue: () => void
   onOpen: () => void
 }) {
   const g = data?.google
+  const done = Boolean(g?.complete)
   const unfinished = Boolean(g && !g.complete)
   const pct = Math.min(100, (usage.used.searches / Math.max(1, usage.limit)) * 100)
   const tone = pct >= 100 ? '#ff3b30' : pct >= 80 ? '#ff9500' : '#34c759'
+  const noteColor = note?.tone === 'error' ? 'var(--chip-danger-fg)' : note?.tone === 'done' ? '#34c759' : 'var(--text2)'
+  const lastError = !note && unfinished ? g?.lastError : ''
   return (
-    <div style={{
-      flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
-      padding: '6px 10px', borderBottom: '1px solid var(--border2)', background: 'var(--bg2)', fontSize: 12,
-    }}>
-      <span style={{ width: 8, height: 8, borderRadius: 99, background: LEAD_COLOR, flexShrink: 0 }} />
-      <span style={{ fontWeight: 800, color: 'var(--text)' }}>
-        {state}: {stats ? `${stats.left.length} left to visit` : 'not searched yet'}
-      </span>
-      {stats && (
-        <span style={{ color: 'var(--text3)' }}>
-          {stats.total} found · {stats.covered} yours{g ? ` · ${unfinished ? 'search not finished' : 'whole state searched'}` : ''}
-        </span>
-      )}
-      {busy && (
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text2)', fontWeight: 700 }}>
-          <Loader2 className="size-3.5 animate-spin" aria-hidden />
-          {busy.progress ? `${busy.progress.found} found…` : 'Loading…'}
-        </span>
-      )}
-      {hasKey && (
-        <span title="Free Google store searches this month, all devices" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text2)' }}>
-          <span style={{ width: 70, height: 6, borderRadius: 99, background: 'var(--bg3)', overflow: 'hidden', display: 'inline-block' }}>
-            <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: tone }} />
+    <div style={{ flexShrink: 0, borderBottom: '1px solid var(--border2)', background: 'var(--bg2)' }}>
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 8, padding: compact ? '4px 8px' : '6px 10px',
+        fontSize: compact ? 11.5 : 12, whiteSpace: 'nowrap', overflow: 'hidden',
+      }}>
+        <span style={{ width: 8, height: 8, borderRadius: 99, background: LEAD_COLOR, flexShrink: 0 }} />
+        <button
+          type="button"
+          onClick={onOpen}
+          title="Open the stores panel"
+          style={{
+            border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: 'var(--text)', font: 'inherit',
+            fontWeight: 800, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-flex', alignItems: 'center', gap: 6,
+          }}
+        >
+          {state}: {stats ? `${stats.left.length} to visit` : 'not searched'}
+          {!compact && stats && (
+            <span style={{ color: 'var(--text3)', fontWeight: 500 }}>
+              · {stats.total} found · {stats.covered} yours
+            </span>
+          )}
+          {done && <span style={{ color: '#34c759', fontWeight: 800 }}>✓ done</span>}
+        </button>
+        {busy && (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text2)', fontWeight: 700, flexShrink: 0 }}>
+            <Loader2 className="size-3.5 animate-spin" aria-hidden />
+            {busy.progress ? `${busy.progress.calls} · ${busy.progress.found}` : '…'}
           </span>
-          <b style={{ color: tone }}>{usage.left}</b> free searches left
-        </span>
-      )}
-      <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 6 }}>
-        {hasKey && unfinished && !busy && usage.left > 0 && (
-          <button type="button" onClick={onContinue} style={{ ...btn(true), padding: '5px 9px' }}>Continue search</button>
         )}
-        <button type="button" onClick={onOpen} style={{ ...btn(false), padding: '5px 9px' }}>Details</button>
-      </span>
+        {hasKey && (
+          <span
+            title={`${usage.used.searches} of ${usage.limit} free store searches used this month (all devices)`}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text3)', flexShrink: 0 }}
+          >
+            <span style={{ width: compact ? 36 : 60, height: 5, borderRadius: 99, background: 'var(--bg3)', overflow: 'hidden', display: 'inline-block' }}>
+              <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: tone }} />
+            </span>
+            <b style={{ color: tone }}>{usage.left}</b>{compact ? ' free' : ' free searches left'}
+          </span>
+        )}
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 5, flexShrink: 0 }}>
+          {hasKey && unfinished && !busy && usage.left > 0 && (
+            <button type="button" onClick={onContinue} style={{ ...btn(true), padding: compact ? '4px 8px' : '5px 9px', fontSize: 11.5 }}>
+              Continue
+            </button>
+          )}
+          {done && !busy && (
+            <button type="button" onClick={onOpen} style={{ ...btn(true), padding: compact ? '4px 8px' : '5px 9px', fontSize: 11.5 }}>
+              Next state
+            </button>
+          )}
+          <button type="button" onClick={onOpen} style={{ ...btn(false), padding: compact ? '4px 8px' : '5px 9px', fontSize: 11.5 }}>
+            {compact ? 'More' : 'Details'}
+          </button>
+        </span>
+      </div>
+      {(note || lastError) && (
+        <div style={{
+          padding: compact ? '0 8px 4px 24px' : '0 10px 6px 26px', fontSize: 11, lineHeight: 1.35, fontWeight: 650,
+          color: note ? noteColor : 'var(--chip-danger-fg)',
+        }}>
+          {note ? note.text : `Last search stopped: ${lastError}`}
+        </div>
+      )}
     </div>
+  )
+}
+
+/** Plain-words explainer of what a "search" is and what the free amount covers. */
+export function SearchMathHelp({ data }: { data: LoadedStateLeads | null }) {
+  const g = data?.google
+  const perSearch = g && g.calls > 0 ? g.count / g.calls : null
+  return (
+    <details style={{ fontSize: 11.5, color: 'var(--text2)', lineHeight: 1.5 }}>
+      <summary style={{ cursor: 'pointer', fontWeight: 750, color: 'var(--accent)' }}>How searches work (and what the free 950 means)</summary>
+      <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+        <li>One <b>search</b> = Google looks inside one square of the map and returns <b>up to 20 stores</b>.</li>
+        <li>If a square comes back with 20 (it&apos;s full), it&apos;s split into 4 smaller squares and each is searched, until every square has fewer than 20. Busy areas (Edison, Jersey City…) need many small squares; empty areas need one.</li>
+        <li>Because a full square&apos;s 20 stores show up again in its smaller squares, a whole state averages about <b>1–2 new stores per search</b>
+          {perSearch ? <> — {data?.state} so far: {g!.count} stores from {g!.calls} searches ({perSearch.toFixed(1)} per search)</> : null}.
+        </li>
+        <li>Google gives <b>1,000 of these searches free every month</b>; the app stops at 950 to be safe, counted on all your devices. A state like New Jersey takes roughly 600–1,000, so it may finish over two months — still free.</li>
+        <li>Each run does up to 600, then pauses. <b>Continue</b> picks up the squares not searched yet — no square is searched twice. When there are none left, the state shows <b>✓ done</b>.</li>
+        <li>Opening a store&apos;s photos &amp; hours is a separate free allowance (950 a month), so it doesn&apos;t use up searches.</li>
+      </ul>
+    </details>
   )
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useMediaQuery } from 'usehooks-ts'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import {
@@ -67,7 +68,8 @@ import {
 } from '../lib/storeLeads'
 import { mapsKeyAvailable } from '../lib/storeHours'
 import { googleCallsLeft, useGoogleUsage } from '../lib/googleUsage'
-import { LEAD_COLOR, LeadSheet, LeadsStrip, StoreLeadsPanel, type LeadStats } from './StoreLeadsPanel'
+import { LEAD_COLOR, LeadSheet, LeadsStrip, StoreLeadsPanel, type LeadRunNote, type LeadStats } from './StoreLeadsPanel'
+import { CODE_TO_NAME } from '../lib/mapBoundaries'
 
 export type { TripMapFilter }
 /** Tap a pin to apply this role without opening the sheet first. */
@@ -178,6 +180,12 @@ export function TripMapPanel({
   onEditHome,
 }: Props) {
   const { theme, toggle: toggleTheme } = useTheme()
+  // Phone turned sideways (rotation lock off): map only, full screen. A corner
+  // button flips back to the normal layout, and again to map-only.
+  const isPhoneLandscape = useMediaQuery('(orientation: landscape) and (pointer: coarse) and (max-height: 540px)')
+  const [landscapeChoice, setLandscapeChoice] = useState<'map' | 'normal'>('map')
+  useEffect(() => { if (!isPhoneLandscape) setLandscapeChoice('map') }, [isPhoneLandscape])
+  const mapOnly = isPhoneLandscape && landscapeChoice === 'map'
   const mapEl = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const layerRef = useRef<L.LayerGroup | null>(null)
@@ -395,6 +403,9 @@ export function TripMapPanel({
   const [leadBusy, setLeadBusy] = useState<{ source: LeadSource; progress?: FetchProgress } | null>(null)
   const [leadError, setLeadError] = useState('')
   const leadAbortRef = useRef<AbortController | null>(null)
+  /** What the last search run did — shown in the strip so every tap gets an answer. */
+  const [leadRunNote, setLeadRunNote] = useState<LeadRunNote | null>(null)
+  useEffect(() => { setLeadRunNote(null) }, [leadState])
   useEffect(() => {
     try { localStorage.setItem('cs_trip_show_leads_v1', showLeads ? '1' : '0') } catch { /* ignore */ }
   }, [showLeads])
@@ -469,6 +480,7 @@ export function TripMapPanel({
     const controller = new AbortController()
     leadAbortRef.current = controller
     setLeadError('')
+    setLeadRunNote(null)
     setLeadBusy({ source })
     try {
       const next = source === 'google'
@@ -481,13 +493,34 @@ export function TripMapPanel({
         : await fetchOsmLeads(leadState, controller.signal)
       setLeadData(next)
       setShowLeads(true)
-      if (source === 'google' && !next.google?.complete && !controller.signal.aborted && !next.google?.lastError) {
-        setLeadError(googleCallsLeft('searches') <= 0
-          ? 'Stopped at this month\'s free search limit. Everything found so far is saved — Continue next month, still free.'
-          : `Paused after this batch — ${next.google?.pending ?? 0} areas left. Tap Continue to carry on; nothing is searched twice.`)
+      if (source === 'google') {
+        // Say exactly what this run did — a run that changes nothing must not look like a dead button.
+        const ng = next.google
+        const searched = Math.max(0, (ng?.calls ?? 0) - (fresh ? 0 : g?.calls ?? 0))
+        const added = Math.max(0, (ng?.count ?? 0) - (fresh ? 0 : g?.count ?? 0))
+        const stateName = CODE_TO_NAME[leadState] ?? leadState
+        let note: LeadRunNote
+        if (ng?.complete) {
+          note = { tone: 'done', text: `✓ ${stateName} is fully searched — ${ng.count} stores in total. Pick another state to keep going.` }
+        } else if (ng?.lastError) {
+          note = { tone: 'error', text: `Stopped after ${searched} searches (${added} new stores): ${ng.lastError}` }
+        } else if (controller.signal.aborted) {
+          note = { tone: 'info', text: `Stopped — ${searched} searches, ${added} new stores. Everything is saved; Continue carries on.` }
+        } else if (googleCallsLeft('searches') <= 0) {
+          note = { tone: 'error', text: `Free searches for this month used up (${searched} this run, ${added} new stores). Continue next month — still free.` }
+        } else {
+          note = { tone: 'info', text: `This run: ${searched} searches → ${added} new stores. ${ng?.pending ?? 0} map squares left — tap Continue.` }
+        }
+        setLeadRunNote(note)
+        showToast(note.text, 5000)
       }
     } catch (err) {
-      if (!controller.signal.aborted) setLeadError(err instanceof Error ? err.message : String(err))
+      if (!controller.signal.aborted) {
+        const msg = err instanceof Error ? err.message : String(err)
+        setLeadError(msg)
+        setLeadRunNote({ tone: 'error', text: msg })
+        showToast(msg, 6000)
+      }
     } finally {
       if (leadAbortRef.current === controller) {
         leadAbortRef.current = null
@@ -652,7 +685,7 @@ export function TripMapPanel({
     if (!map) return
     const t = window.setTimeout(() => map.invalidateSize({ pan: false }), 180)
     return () => window.clearTimeout(t)
-  }, [expanded, fill, active, compact, detailContactId])
+  }, [expanded, fill, active, compact, detailContactId, mapOnly, isPhoneLandscape])
 
   const focusId = focusTarget?.contactId
 
@@ -1206,7 +1239,13 @@ export function TripMapPanel({
     }
   }
 
-  const shellStyle: CSSProperties = expanded
+  const shellStyle: CSSProperties = mapOnly
+    ? {
+        // Above the tab bar (50–60), under card details (200), edit (300) and toasts (500).
+        position: 'fixed', inset: 0, zIndex: 150,
+        display: 'flex', flexDirection: 'column', background: 'var(--bg)',
+      }
+    : expanded
     ? {
         position: 'fixed', inset: 0, zIndex: 85,
         display: 'flex', flexDirection: 'column', background: 'var(--bg)',
@@ -1231,20 +1270,41 @@ export function TripMapPanel({
 
   return (
     <div style={shellStyle}>
+      {!mapOnly && (<>
       <div style={{
         padding: compact ? '5px 8px' : '8px 12px',
         borderBottom: '1px solid var(--border2)',
         display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0,
         background: 'var(--bg2)',
       }}>
-        <MapPin className="size-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden />
-        <div style={{
-          flex: 1, minWidth: 0,
-          fontSize: compact ? 11.5 : 12.5, fontWeight: 750, color: 'var(--text2)',
-          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-        }}>
-          {statusText}
-        </div>
+        {compact ? (
+          // Phone: the tap-mode buttons live in this bar — one less row over the map.
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', gap: 4, overflowX: 'auto' }}>
+            <ModeChip active={tapMode === 'pick'} label="Info" compact onClick={() => onTapModeChange('pick')} />
+            <ModeChip active={tapMode === 'start'} label="Start" color={START_COLOR} compact onClick={() => onTapModeChange('start')} />
+            <ModeChip active={tapMode === 'end'} label="End" color={END_COLOR} compact onClick={() => onTapModeChange('end')} />
+            {onPickVia && (
+              <ModeChip
+                active={tapMode === 'via'}
+                label={selectedStopIds?.size ? `Add (${selectedStopIds.size})` : 'Add stop'}
+                color={VIA_COLOR}
+                compact
+                onClick={() => onTapModeChange('via')}
+              />
+            )}
+          </div>
+        ) : (
+          <>
+            <MapPin className="size-3.5 shrink-0" style={{ color: 'var(--accent)' }} aria-hidden />
+            <div style={{
+              flex: 1, minWidth: 0,
+              fontSize: 12.5, fontWeight: 750, color: 'var(--text2)',
+              whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+            }}>
+              {statusText}
+            </div>
+          </>
+        )}
         {compact && (
           <button
             type="button"
@@ -1461,6 +1521,8 @@ export function TripMapPanel({
           usage={placesUsage}
           busy={leadBusy}
           hasKey={hasMapsKey}
+          note={leadRunNote}
+          compact={compact}
           onContinue={() => void runLeadFetch('google')}
           onOpen={() => setLeadsOpen(true)}
         />
@@ -1487,9 +1549,10 @@ export function TripMapPanel({
         />
       )}
 
+      {!compact && (
       <div style={{
         display: 'flex', gap: 4,
-        padding: compact ? '5px 8px' : '6px 10px',
+        padding: '6px 10px',
         flexShrink: 0, overflowX: 'auto',
         borderBottom: '1px solid var(--border2)',
         background: 'var(--bg3)',
@@ -1524,11 +1587,31 @@ export function TripMapPanel({
           />
         )}
       </div>
+      )}
+      </>)}
 
       <div style={{ position: 'relative', flex: 1, minHeight: 0, isolation: 'isolate' }}>
+        {isPhoneLandscape && (
+          <button
+            type="button"
+            onClick={() => setLandscapeChoice((v) => (v === 'map' ? 'normal' : 'map'))}
+            aria-label={mapOnly ? 'Show the full Trips screen' : 'Show only the map'}
+            title={mapOnly ? 'Full Trips screen' : 'Map only'}
+            style={{
+              position: 'absolute', right: 10, top: 10, zIndex: 600,
+              width: 40, height: 40, borderRadius: 10, border: '1px solid rgba(0,0,0,.2)',
+              background: 'var(--bg2)', color: 'var(--text)', cursor: 'pointer',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              boxShadow: '0 2px 10px rgba(0,0,0,.3)',
+            }}
+          >
+            {mapOnly ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
+          </button>
+        )}
         {/* Search floats on the map. Zoom is bottom-right (desktop only). */}
         <div style={{
-          position: 'absolute', left: 8, right: 8, top: 8, zIndex: 550,
+          position: 'absolute', left: 8, right: isPhoneLandscape ? 58 : 8, top: 8, zIndex: 550,
+          display: mapOnly ? 'none' : undefined,
         }}>
           {placeFocus && !selected && !query.trim() && (
             <button
@@ -1726,15 +1809,21 @@ export function TripMapPanel({
         )}
 
         {refining && !loading && (
-          <div style={{
-            position: 'absolute', left: 8, right: 8, top: compact ? 46 : 52, zIndex: 500,
-            padding: compact ? '5px 8px' : '7px 10px', borderRadius: 10,
-            fontSize: compact ? 10.5 : 11.5, fontWeight: 700,
+          // Phones get a small pill in the corner instead of a bar across the map.
+          <div style={compact || mapOnly ? {
+            position: 'absolute', left: 8, bottom: 24, zIndex: 500,
+            padding: '3px 8px', borderRadius: 99, fontSize: 10.5, fontWeight: 700,
+            background: 'var(--bg2)', border: '1px solid var(--border)', color: 'var(--text2)',
+            display: 'flex', alignItems: 'center', gap: 5, opacity: 0.92,
+          } : {
+            position: 'absolute', left: 8, right: 8, top: 52, zIndex: 500,
+            padding: '7px 10px', borderRadius: 10,
+            fontSize: 11.5, fontWeight: 700,
             background: 'var(--bg2)', border: '1px solid var(--border)', color: 'var(--text2)',
             display: 'flex', alignItems: 'center', gap: 7,
           }}>
             <Loader2 className="size-3.5 animate-spin" style={{ color: 'var(--accent)' }} aria-hidden />
-            Improving accuracy{progress ? ` · ${progress.done}/${progress.total}` : ''}
+            {compact || mapOnly ? 'Refining' : 'Improving accuracy'}{progress ? ` · ${progress.done}/${progress.total}` : ''}
           </div>
         )}
 

@@ -1007,7 +1007,7 @@ export function TripScreen() {
           ? { display: 'none' }
           : isDesktop
             ? { flex: 1, minWidth: 0, minHeight: 0, touchAction: 'none' }
-            : { flexShrink: 0, height: '52%', minHeight: 280, touchAction: 'none', position: 'relative', zIndex: 2 }
+            : { flexShrink: 0, height: '64%', minHeight: 320, touchAction: 'none', position: 'relative', zIndex: 2 }
       }>
         <TripMapPanel
           contacts={contacts}

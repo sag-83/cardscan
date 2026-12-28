@@ -454,6 +454,9 @@ export async function fetchGoogleLeads(
       } catch (err) {
         // Key / quota problems fail every call — stop, keep this tile for next time.
         firstError ??= err instanceof Error ? err : new Error(String(err))
+        console.warn('Google store search failed', err)
+        // Google doesn't bill a refused request — give it back.
+        countGoogleCall('searches', -1)
         halted = true
         totalCalls--
         inFlight.delete(job)

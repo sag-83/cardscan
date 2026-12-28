@@ -21,6 +21,7 @@ import {
 } from './geocode'
 import { findBusinessPoint, loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
 import { fetchAppSetting, saveAppSetting } from './supabase'
+import { countGoogleCall, googleCallAllowed } from './googleUsage'
 
 export type MapPinKind = 'customer' | 'prospect'
 
@@ -209,6 +210,8 @@ async function googleGeocode(query: string, signal?: AbortSignal): Promise<{ poi
   if (!ready || signal?.aborted || !window.google?.maps?.Geocoder) return null
 
   const geocoder = new window.google.maps.Geocoder()
+  if (!googleCallAllowed('basic')) return null
+  countGoogleCall('basic')
   return new Promise((resolve) => {
     geocoder.geocode(
       { address: query, componentRestrictions: { country: 'US' } },

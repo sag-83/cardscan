@@ -21,6 +21,7 @@ import { getStateBounds } from './stateBounds'
 import { findStateFeature, loadUsStatesGeoJson } from './mapBoundaries'
 import { loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
 import { fetchAppSetting, saveAppSetting } from './supabase'
+import { countGoogleCall, googleCallAllowed, googleCallsLeft } from './googleUsage'
 
 export type LeadSource = 'google' | 'osm'
 
@@ -328,6 +329,9 @@ function fromGoogle(p: GPlace): StoreLead | null {
 }
 
 async function googleSearchBox(Place: any, box: Box): Promise<StoreLead[]> {
+  // Counted before the call: a search Google answers is billed even if we
+  // fail to read the reply.
+  countGoogleCall('searches')
   const res = await Place.searchByText({
     textQuery: 'jewelry store',
     fields: PLACE_FIELDS,
@@ -338,138 +342,11 @@ async function googleSearchBox(Place: any, box: Box): Promise<StoreLead[]> {
     region: 'us',
     language: 'en-US',
   })
-  bumpPlacesUsage(1)
   return ((res?.places ?? []) as GPlace[]).map(fromGoogle).filter((x): x is StoreLead => Boolean(x))
 }
 
-// ─── Google usage this month (all devices) and the user's limit ──────────
-
-interface UsageRecord {
-  month: string
-  /** Monthly cap on store searches the app may use. */
-  limit: number
-  /** Per device, so two phones never double-count or overwrite each other. */
-  byDevice: Record<string, { searches: number; details: number }>
-}
-
-export const DEFAULT_SEARCH_LIMIT = 1000
-const USAGE_KEY = 'cs_places_usage_v2'
-const USAGE_SETTING = 'places_usage'
-const USAGE_EVENT = 'cs-places-usage'
-function monthKey() { return new Date().toISOString().slice(0, 7) }
-
-function deviceId(): string {
-  try {
-    let id = localStorage.getItem('cs_device_id_v1')
-    if (!id) {
-      id = Math.random().toString(36).slice(2, 10)
-      localStorage.setItem('cs_device_id_v1', id)
-    }
-    return id
-  } catch {
-    return 'this-device'
-  }
-}
-
-function readUsage(): UsageRecord {
-  try {
-    const u = JSON.parse(localStorage.getItem(USAGE_KEY) || 'null') as UsageRecord | null
-    if (!u) {
-      // Carry over the first version's count (one number per device).
-      const old = JSON.parse(localStorage.getItem('cs_places_search_usage_v1') || 'null') as { month?: string; calls?: number } | null
-      if (old?.month === monthKey() && Number(old.calls) > 0) {
-        return { month: monthKey(), limit: DEFAULT_SEARCH_LIMIT, byDevice: { [deviceId()]: { searches: Number(old.calls), details: 0 } } }
-      }
-    }
-    if (u && u.month === monthKey()) return { month: u.month, limit: u.limit || DEFAULT_SEARCH_LIMIT, byDevice: u.byDevice ?? {} }
-    return { month: monthKey(), limit: u?.limit || DEFAULT_SEARCH_LIMIT, byDevice: {} }
-  } catch {
-    return { month: monthKey(), limit: DEFAULT_SEARCH_LIMIT, byDevice: {} }
-  }
-}
-
-function mergeUsage(a: UsageRecord, b: UsageRecord | null): UsageRecord {
-  if (!b || b.month !== a.month) return a
-  const byDevice = { ...a.byDevice }
-  for (const [id, v] of Object.entries(b.byDevice ?? {})) {
-    const mine = byDevice[id]
-    byDevice[id] = {
-      searches: Math.max(mine?.searches ?? 0, v?.searches ?? 0),
-      details: Math.max(mine?.details ?? 0, v?.details ?? 0),
-    }
-  }
-  return { month: a.month, limit: a.limit, byDevice }
-}
-
-let usagePushTimer: ReturnType<typeof setTimeout> | null = null
-function writeUsage(next: UsageRecord, push = true) {
-  try { localStorage.setItem(USAGE_KEY, JSON.stringify(next)) } catch { /* ignore */ }
-  window.dispatchEvent(new Event(USAGE_EVENT))
-  if (!push) return
-  if (usagePushTimer) clearTimeout(usagePushTimer)
-  usagePushTimer = setTimeout(() => {
-    void (async () => {
-      const cloud = await fetchAppSetting<UsageRecord>(USAGE_SETTING)
-      const merged = mergeUsage(readUsage(), cloud)
-      writeUsage(merged, false)
-      void saveAppSetting(USAGE_SETTING, merged)
-    })()
-  }, 3000)
-}
-
-function bumpUsage(kind: 'searches' | 'details', n: number) {
-  const u = readUsage()
-  const id = deviceId()
-  const mine = u.byDevice[id] ?? { searches: 0, details: 0 }
-  writeUsage({ ...u, byDevice: { ...u.byDevice, [id]: { ...mine, [kind]: mine[kind] + n } } })
-}
-function bumpPlacesUsage(n: number) { bumpUsage('searches', n) }
-
-export interface PlacesUsage {
-  /** Store searches this month, every device together. */
-  searches: number
-  /** Store details (photos / hours) opened this month. */
-  details: number
-  limit: number
-  left: number
-}
-
-export function placesUsage(): PlacesUsage {
-  const u = readUsage()
-  let searches = 0
-  let details = 0
-  for (const v of Object.values(u.byDevice)) { searches += v.searches; details += v.details }
-  return { searches, details, limit: u.limit, left: Math.max(0, u.limit - searches) }
-}
-export function placesUsageThisMonth(): number { return placesUsage().searches }
-export function placesSearchesLeft(): number { return placesUsage().left }
-
-export function setPlacesSearchLimit(limit: number) {
-  const u = readUsage()
-  writeUsage({ ...u, limit: Math.max(1, Math.round(limit)) })
-  void saveAppSetting(USAGE_SETTING, { ...readUsage() })
-}
-
-/** Live usage numbers for the UI. */
-export function usePlacesUsage(): PlacesUsage {
-  const [u, setU] = useState(placesUsage)
-  useEffect(() => {
-    const sync = () => setU(placesUsage())
-    window.addEventListener(USAGE_EVENT, sync)
-    return () => window.removeEventListener(USAGE_EVENT, sync)
-  }, [])
-  return u
-}
-
-/** Pick up the other devices' counts (and the shared limit). */
-export async function syncPlacesUsage(): Promise<void> {
-  const cloud = await fetchAppSetting<UsageRecord>(USAGE_SETTING)
-  if (!cloud) return
-  const local = readUsage()
-  const merged = mergeUsage(local, cloud)
-  if (cloud.limit && cloud.limit !== local.limit) merged.limit = cloud.limit
-  writeUsage(merged, false)
-}
+// Usage counting and the free-allowance caps live in googleUsage.ts.
+export { syncGoogleUsage as syncPlacesUsage } from './googleUsage'
 
 export interface FetchProgress {
   calls: number
@@ -507,6 +384,9 @@ export async function fetchGoogleLeads(
   if (!mapsKeyAvailable()) throw new Error('Add your Google Maps key in Settings first.')
   const area = await stateArea(state)
   if (!area) throw new Error(`Unknown state “${stateRaw}”.`)
+  if (!googleCallAllowed('searches')) {
+    throw new Error('This month\'s free Google search allowance is used up. Searching resumes on the 1st — nothing is charged.')
+  }
   const Place = await placeClass()
   const maxCalls = opts.maxCalls ?? 600
 
@@ -537,6 +417,7 @@ export async function fetchGoogleLeads(
   const inFlight = new Set<SearchJob>()
   let runCalls = 0
   let halted = false
+  let limitHit = false
   let firstError: Error | null = null
   const fetchedAt = resuming || legacy ? prior!.fetchedAt : Date.now()
   const report = () => opts.onProgress?.({
@@ -547,7 +428,9 @@ export async function fetchGoogleLeads(
     return {
       fetchedAt, calls: totalCalls, leads: [...found.values()],
       complete: pending.length === 0, pending,
-      lastError: firstError ? humanGoogleError(firstError).message : undefined,
+      lastError: firstError
+        ? humanGoogleError(firstError).message
+        : limitHit ? 'Reached this month\'s free search limit — the rest continues next month, still free.' : undefined,
     }
   }
   const persist = async (cloud = false) => {
@@ -559,6 +442,8 @@ export async function fetchGoogleLeads(
   const worker = async () => {
     while (queue.length && !halted) {
       if (opts.signal?.aborted || runCalls >= maxCalls) return
+      // Hard stop at the free monthly allowance (all devices together).
+      if (!googleCallAllowed('searches')) { limitHit = true; return }
       const job = queue.shift()!
       inFlight.add(job)
       runCalls++
@@ -999,6 +884,8 @@ export interface LeadDetails {
   hours: string[]
   openNow?: boolean
   summary?: string
+  /** Free allowance for store details used up this month. */
+  limited?: boolean
 }
 
 const detailsCache = new Map<string, Promise<LeadDetails | null>>()
@@ -1008,13 +895,19 @@ export function fetchLeadDetails(lead: StoreLead): Promise<LeadDetails | null> {
   if (lead.source !== 'google') return Promise.resolve(null)
   const hit = detailsCache.get(lead.id)
   if (hit) return hit
+  if (!googleCallAllowed('details')) {
+    return Promise.resolve({ photos: [], hours: [], limited: true })
+  }
   const job = (async () => {
     try {
       const Place = await placeClass()
       const place = new Place({ id: lead.id.slice(2) })
+      countGoogleCall('details')
       await place.fetchFields({ fields: ['photos', 'regularOpeningHours', 'editorialSummary'] })
-      bumpUsage('details', 1)
-      const photos: LeadPhoto[] = ((place.photos ?? []) as any[]).slice(0, 4).map((ph) => ({
+      // Each photo shown is its own billed call — at most 2, inside the free amount.
+      const photoCount = Math.min(2, googleCallsLeft('photos'))
+      if (photoCount > 0) countGoogleCall('photos', Math.min(photoCount, (place.photos ?? []).length))
+      const photos: LeadPhoto[] = ((place.photos ?? []) as any[]).slice(0, photoCount).map((ph) => ({
         url: ph.getURI({ maxHeight: 320 }),
         by: ph.authorAttributions?.[0]?.displayName,
         byUrl: ph.authorAttributions?.[0]?.uri,

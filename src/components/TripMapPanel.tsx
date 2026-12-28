@@ -59,16 +59,15 @@ import {
   loadStateLeads,
   undismissLead,
   useLeadUserState,
-  placesSearchesLeft,
   syncStateLeadsFromCloud,
-  usePlacesUsage,
   type FetchProgress,
   type LeadSource,
   type LoadedStateLeads,
   type StoreLead,
 } from '../lib/storeLeads'
 import { mapsKeyAvailable } from '../lib/storeHours'
-import { LEAD_COLOR, LeadSheet, StoreLeadsPanel, type LeadStats } from './StoreLeadsPanel'
+import { googleCallsLeft, useGoogleUsage } from '../lib/googleUsage'
+import { LEAD_COLOR, LeadSheet, LeadsStrip, StoreLeadsPanel, type LeadStats } from './StoreLeadsPanel'
 
 export type { TripMapFilter }
 /** Tap a pin to apply this role without opening the sheet first. */
@@ -385,7 +384,7 @@ export function TripMapPanel({
   const mapsApiKey = useStore((s) => s.mapsApiKey)
   const hasMapsKey = useMemo(() => mapsKeyAvailable() || Boolean(mapsApiKey.trim()), [mapsApiKey])
   const leadUser = useLeadUserState()
-  const placesUsage = usePlacesUsage()
+  const placesUsage = useGoogleUsage()
   // Grey pins show by default whenever a state has been searched (any device).
   const [showLeads, setShowLeads] = useState(() => localStorage.getItem('cs_trip_show_leads_v1') !== '0')
   const [leadsOpen, setLeadsOpen] = useState(false)
@@ -461,9 +460,9 @@ export function TripMapPanel({
       if (!ok) return
       fresh = true
     }
-    const left = placesSearchesLeft()
+    const left = googleCallsLeft('searches')
     if (source === 'google' && left <= 0) {
-      setLeadError('This month\'s Google search limit is used up. Raise it in Settings → Google Maps, or wait for next month.')
+      setLeadError('This month\'s free Google searches are used up — searching is locked until the 1st so nothing is ever charged. Everything found so far is saved.')
       return
     }
     leadAbortRef.current?.abort()
@@ -483,8 +482,8 @@ export function TripMapPanel({
       setLeadData(next)
       setShowLeads(true)
       if (source === 'google' && !next.google?.complete && !controller.signal.aborted && !next.google?.lastError) {
-        setLeadError(placesSearchesLeft() <= 0
-          ? 'Stopped at this month\'s search limit. Everything found so far is saved.'
+        setLeadError(googleCallsLeft('searches') <= 0
+          ? 'Stopped at this month\'s free search limit. Everything found so far is saved — Continue next month, still free.'
           : `Paused after this batch — ${next.google?.pending ?? 0} areas left. Tap Continue to carry on; nothing is searched twice.`)
       }
     } catch (err) {
@@ -1454,6 +1453,18 @@ export function TripMapPanel({
         </div>
       )}
 
+      {showLeads && !leadsOpen && (
+        <LeadsStrip
+          state={leadState}
+          stats={leadStats}
+          data={leadData}
+          usage={placesUsage}
+          busy={leadBusy}
+          hasKey={hasMapsKey}
+          onContinue={() => void runLeadFetch('google')}
+          onOpen={() => setLeadsOpen(true)}
+        />
+      )}
       {leadsOpen && (
         <StoreLeadsPanel
           state={leadState}

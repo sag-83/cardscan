@@ -1,7 +1,8 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import { Download, ExternalLink, Loader2, Navigation, Phone, Plus, ScanLine, X } from 'lucide-react'
 import { CODE_TO_NAME } from '../lib/mapBoundaries'
-import { fetchLeadDetails, type PlacesUsage, type FetchProgress, type LeadDetails, type LeadSource, type LoadedStateLeads, type StoreLead } from '../lib/storeLeads'
+import { GOOGLE_FREE_PER_MONTH, KIND_LABEL, hardCap, type GoogleCallKind, type GoogleUsage } from '../lib/googleUsage'
+import { fetchLeadDetails, type FetchProgress, type LeadDetails, type LeadSource, type LoadedStateLeads, type StoreLead } from '../lib/storeLeads'
 
 export const LEAD_COLOR = '#4b5563'
 
@@ -31,7 +32,7 @@ export function StoreLeadsPanel({
   busy: { source: LeadSource; progress?: FetchProgress } | null
   error: string
   hasKey: boolean
-  usage: PlacesUsage
+  usage: GoogleUsage
   compact?: boolean
   /** fresh = start the state over instead of continuing. */
   onGoogle: (fresh: boolean) => void
@@ -158,24 +159,49 @@ export function StoreLeadsPanel({
   )
 }
 
-/** "312 of 1,000 Google searches used this month · 688 left" with a bar. */
-export function UsageMeter({ usage }: { usage: PlacesUsage }) {
-  const pct = Math.min(100, (usage.searches / Math.max(1, usage.limit)) * 100)
+/** Google usage this month (all devices) against the free allowance. */
+export function UsageMeter({ usage, detailed = false }: { usage: GoogleUsage; detailed?: boolean }) {
+  const used = usage.used.searches
+  const pct = Math.min(100, (used / Math.max(1, usage.limit)) * 100)
   const tone = pct >= 100 ? '#ff3b30' : pct >= 80 ? '#ff9500' : '#34c759'
+  const resets = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 1)
+    .toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  const others: GoogleCallKind[] = ['details', 'photos', 'findPlace', 'basic']
   return (
-    <div title="Counted on all your devices. Change the limit in Settings → Google Maps.">
+    <div title="Counted on all your devices. Google gives these free every month; the app stops before the free amount runs out.">
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 11.5, fontWeight: 700, color: 'var(--text2)' }}>
-        <span>Google searches this month: <b style={{ color: 'var(--text)' }}>{usage.searches.toLocaleString()}</b> of {usage.limit.toLocaleString()}</span>
+        <span>
+          Free Google store searches: <b style={{ color: 'var(--text)' }}>{used.toLocaleString()}</b> of {usage.limit.toLocaleString()} used
+        </span>
         <span style={{ color: tone }}>{usage.left.toLocaleString()} left</span>
       </div>
-      <div style={{ height: 6, borderRadius: 99, background: 'var(--bg3)', marginTop: 4, overflow: 'hidden' }}>
+      <div style={{ height: 7, borderRadius: 99, background: 'var(--bg3)', marginTop: 4, overflow: 'hidden' }}>
         <div style={{ width: `${pct}%`, height: '100%', background: tone, transition: 'width .3s' }} />
       </div>
-      <div style={{ fontSize: 10.5, color: 'var(--text3)', marginTop: 3 }}>
-        Each run uses up to {Math.min(600, usage.left)} searches, then pauses — Continue carries on without repeating any.
-        {usage.details > 0 && ` Store details opened: ${usage.details}.`}
+      <div style={{ fontSize: 10.5, color: 'var(--text3)', marginTop: 3, lineHeight: 1.45 }}>
+        {usage.left <= 0
+          ? <b style={{ color: '#ff3b30' }}>Free searches used up — locked until {resets} so nothing is ever charged.</b>
+          : <>Hard stop before Google&apos;s free {GOOGLE_FREE_PER_MONTH.searches.toLocaleString()}/month — never paid. Resets {resets}.</>}
       </div>
+      {detailed && (
+        <div style={{ marginTop: 6, display: 'grid', gridTemplateColumns: '1fr auto', gap: '2px 10px', fontSize: 11, color: 'var(--text3)' }}>
+          {others.map((k) => (
+            <FragmentRow key={k} label={KIND_LABEL[k]} used={usage.used[k]} cap={hardCap(k)} />
+          ))}
+        </div>
+      )}
     </div>
+  )
+}
+
+function FragmentRow({ label, used, cap }: { label: string; used: number; cap: number }) {
+  return (
+    <>
+      <span>{label}</span>
+      <span style={{ textAlign: 'right', fontWeight: 700, color: used >= cap ? '#ff3b30' : 'var(--text2)' }}>
+        {used.toLocaleString()} / {cap.toLocaleString()} free
+      </span>
+    </>
   )
 }
 
@@ -231,6 +257,11 @@ export function LeadSheet({
       {details === 'loading' && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 11.5, color: 'var(--text3)' }}>
           <Loader2 className="size-3.5 animate-spin" aria-hidden /> Loading photos and hours from Google…
+        </div>
+      )}
+      {info?.limited && (
+        <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--text3)' }}>
+          Free photo &amp; hours lookups are used up this month — use Google Maps below to see the store.
         </div>
       )}
       {info && info.photos.length > 0 && (
@@ -332,4 +363,59 @@ function btn(primary: boolean): CSSProperties {
     fontSize: 12, fontWeight: 800,
     display: 'inline-flex', alignItems: 'center', gap: 5,
   }
+}
+
+/** One line under the map chips while grey pins are on: progress + free searches left. */
+export function LeadsStrip({
+  state, stats, data, usage, busy, hasKey, onContinue, onOpen,
+}: {
+  state: string
+  stats: LeadStats | null
+  data: LoadedStateLeads | null
+  usage: GoogleUsage
+  busy: { source: LeadSource; progress?: FetchProgress } | null
+  hasKey: boolean
+  onContinue: () => void
+  onOpen: () => void
+}) {
+  const g = data?.google
+  const unfinished = Boolean(g && !g.complete)
+  const pct = Math.min(100, (usage.used.searches / Math.max(1, usage.limit)) * 100)
+  const tone = pct >= 100 ? '#ff3b30' : pct >= 80 ? '#ff9500' : '#34c759'
+  return (
+    <div style={{
+      flexShrink: 0, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
+      padding: '6px 10px', borderBottom: '1px solid var(--border2)', background: 'var(--bg2)', fontSize: 12,
+    }}>
+      <span style={{ width: 8, height: 8, borderRadius: 99, background: LEAD_COLOR, flexShrink: 0 }} />
+      <span style={{ fontWeight: 800, color: 'var(--text)' }}>
+        {state}: {stats ? `${stats.left.length} left to visit` : 'not searched yet'}
+      </span>
+      {stats && (
+        <span style={{ color: 'var(--text3)' }}>
+          {stats.total} found · {stats.covered} yours{g ? ` · ${unfinished ? 'search not finished' : 'whole state searched'}` : ''}
+        </span>
+      )}
+      {busy && (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text2)', fontWeight: 700 }}>
+          <Loader2 className="size-3.5 animate-spin" aria-hidden />
+          {busy.progress ? `${busy.progress.found} found…` : 'Loading…'}
+        </span>
+      )}
+      {hasKey && (
+        <span title="Free Google store searches this month, all devices" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--text2)' }}>
+          <span style={{ width: 70, height: 6, borderRadius: 99, background: 'var(--bg3)', overflow: 'hidden', display: 'inline-block' }}>
+            <span style={{ display: 'block', width: `${pct}%`, height: '100%', background: tone }} />
+          </span>
+          <b style={{ color: tone }}>{usage.left}</b> free searches left
+        </span>
+      )}
+      <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 6 }}>
+        {hasKey && unfinished && !busy && usage.left > 0 && (
+          <button type="button" onClick={onContinue} style={{ ...btn(true), padding: '5px 9px' }}>Continue search</button>
+        )}
+        <button type="button" onClick={onOpen} style={{ ...btn(false), padding: '5px 9px' }}>Details</button>
+      </span>
+    </div>
+  )
 }

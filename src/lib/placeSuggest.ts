@@ -25,6 +25,7 @@ import { compactText, displayCity } from './tripText'
 import { resolveSinglePin } from './customerMapPins'
 import { normalizeStateValue } from './usStates'
 import { loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
+import { countGoogleCall, googleCallAllowed } from './googleUsage'
 
 export type { PlaceSuggestion }
 
@@ -152,6 +153,9 @@ async function suggestFromGoogle(query: string, signal?: AbortSignal): Promise<T
   if (!Autocomplete) return []
 
   const autocomplete = new Autocomplete()
+  // Stay inside Google's free allowance; the free OSM suggestions still work.
+  if (!googleCallAllowed('basic')) return []
+  countGoogleCall('basic')
 
   const predictions = await new Promise<Array<{
     description: string
@@ -331,12 +335,14 @@ async function resolveGooglePlaceId(
   const Places = window.google?.maps?.places?.PlacesService
   if (!Places) return null
   const service = new Places(document.createElement('div'))
+  if (!googleCallAllowed('basic')) return null
 
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve(null)
       return
     }
+    countGoogleCall('basic')
     service.getDetails(
       { placeId, fields: ['formatted_address', 'geometry', 'name'] },
       (result, status) => {

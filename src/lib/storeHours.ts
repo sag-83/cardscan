@@ -1,4 +1,5 @@
 import type { Contact } from '../types/contact'
+import { countGoogleCall, googleCallAllowed } from './googleUsage'
 
 const GOOGLE_MAPS_SCRIPT_ID = 'google-maps-places-script'
 const OPEN_STATUS_CACHE_TTL_MS = 5 * 60 * 1000
@@ -276,6 +277,8 @@ export async function findBusinessPoint(
   ].filter((q, i, all) => q && all.indexOf(q) === i)
 
   for (const query of queries) {
+    if (!googleCallAllowed('findPlace')) return null
+    countGoogleCall('findPlace')
     const hit = await new Promise<{ lat: number; lng: number; address: string } | null>((resolve) => {
       service.findPlaceFromQuery(
         { query, fields: ['geometry', 'formatted_address', 'name'] },
@@ -304,6 +307,10 @@ export async function getStoreOpenStatus(contact: Contact): Promise<StoreOpenSta
   const cached = openStatusCache.get(contact.id)
   if (cached && Date.now() - cached.updatedAt < OPEN_STATUS_CACHE_TTL_MS) return cached
   if (!hasMapsKey()) return status('unknown', 'Maps key missing')
+  // Up to ~6 lookups + one hours call; skip once the free amount is near.
+  if (!googleCallAllowed('findPlace', 6) || !googleCallAllowed('details')) return status('unknown', 'Free Maps limit reached')
+  countGoogleCall('findPlace', 6)
+  countGoogleCall('details')
 
   let service: GooglePlacesService
   try {

@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from 'react'
 import { useStore } from '../store/useStore'
-import { saveMapsKeyToCloud, setPlacesSearchLimit, usePlacesUsage } from '../lib/storeLeads'
+import { saveMapsKeyToCloud } from '../lib/storeLeads'
+import { hardCap, setSearchLimit, useGoogleUsage } from '../lib/googleUsage'
 import { UsageMeter } from './StoreLeadsPanel'
 
 /** Settings → Google Maps key: used by Trips → Stores to visit (and shop hours). */
@@ -11,7 +12,7 @@ export function MapsKeyPanel() {
   const [draft, setDraft] = useState(mapsApiKey)
   const [show, setShow] = useState(false)
   const dirty = draft.trim() !== mapsApiKey.trim()
-  const usage = usePlacesUsage()
+  const usage = useGoogleUsage()
   const [limitDraft, setLimitDraft] = useState(String(usage.limit))
 
   const save = async () => {
@@ -57,16 +58,17 @@ export function MapsKeyPanel() {
       </div>
       {mapsApiKey && (
         <>
-          <UsageMeter usage={usage} />
+          <UsageMeter usage={usage} detailed />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <label htmlFor="places-limit" style={{ fontSize: 12.5, color: 'var(--text2)', fontWeight: 700 }}>
-              Monthly search limit
+              Monthly store-search limit (max {hardCap('searches')})
             </label>
             <input
               id="places-limit"
               type="number"
               min={1}
-              step={100}
+              max={hardCap('searches')}
+              step={50}
               value={limitDraft}
               onChange={(e) => setLimitDraft(e.target.value)}
               style={{ ...inputStyle, flex: '0 0 110px', fontFamily: 'inherit', padding: '8px 10px' }}
@@ -75,8 +77,10 @@ export function MapsKeyPanel() {
               <button
                 type="button"
                 onClick={() => {
-                  setPlacesSearchLimit(Number(limitDraft))
-                  showToast(`Limit set to ${Number(limitDraft).toLocaleString()} searches a month`)
+                  const n = Math.min(hardCap('searches'), Number(limitDraft))
+                  setSearchLimit(n)
+                  setLimitDraft(String(n))
+                  showToast(`Limit set to ${n.toLocaleString()} store searches a month`)
                 }}
                 style={smallBtn(true)}
               >
@@ -85,8 +89,9 @@ export function MapsKeyPanel() {
             )}
           </div>
           <div style={{ fontSize: 11, color: 'var(--text3)', lineHeight: 1.5 }}>
-            The app stops searching when this many store searches have been used this month, on all your
-            devices together. Set it to stay inside Google's free monthly allowance for your account.
+            Every Google call the app makes is counted on all your devices together, and each kind stops
+            before Google&apos;s free monthly amount — so this key stays free. You can set the store-search
+            limit lower, never higher than the free amount.
           </div>
         </>
       )}

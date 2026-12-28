@@ -279,7 +279,15 @@ export function ContactsScreen() {
             <option value="">Area</option>
             {areas.map((a) => <option key={a} value={a}>{a} ({areaCounts.get(a) ?? 0})</option>)}
           </select>
-          <select value={filterType} onChange={(e) => setFilterType(e.target.value)}
+          <select value={filterType} onChange={(e) => {
+            if (e.target.value === '__manage') {
+              // Settings → Statuses, where any status can be deleted.
+              useStore.getState().setActiveScreen('settings')
+              window.setTimeout(() => document.getElementById('settings-statuses')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 350)
+              return
+            }
+            setFilterType(e.target.value)
+          }}
             style={{ ...dropdownStyle(!!filterType), flex: 1 }}>
             <option value="">Type</option>
             {builtIns.is_customer && <option value="customer">Customer ({customerCount})</option>}
@@ -288,6 +296,7 @@ export function ContactsScreen() {
             {customStatuses.map((st) => (
               <option key={st.id} value={`custom:${st.id}`}>{st.label} ({customStatusCounts.get(st.id) ?? 0})</option>
             ))}
+            <option value="__manage">⚙ Add / delete statuses…</option>
           </select>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

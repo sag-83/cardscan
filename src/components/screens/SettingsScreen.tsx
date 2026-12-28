@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ScannerProfilesPanel } from '../ScannerProfilesPanel'
 import { MapsKeyPanel } from '../MapsKeyPanel'
+import { StatusManagerPanel } from '../StatusManagerPanel'
 import {
   Bell,
   Camera,
@@ -656,6 +657,12 @@ export function SettingsScreen() {
       <SectionTitle>Google Maps</SectionTitle>
       <SettingsGroup>
         <MapsKeyPanel />
+      </SettingsGroup>
+
+      {/* Card statuses — delete the ones you don't use */}
+      <SectionTitle>Statuses (filters)</SectionTitle>
+      <SettingsGroup>
+        <StatusManagerPanel />
       </SettingsGroup>
 
       {/* Who scans cards */}

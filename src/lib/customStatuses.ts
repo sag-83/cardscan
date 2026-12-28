@@ -100,6 +100,7 @@ export async function deleteCustomStatus(statusId: string): Promise<{ cardsUpdat
   const state = useStore.getState()
   const list = state.customStatusList
   const next: CustomStatusList = {
+    ...list,
     statuses: list.statuses.filter((s) => s.id !== statusId),
     deleted: [...new Set([...list.deleted, statusId])],
     updated_at: new Date().toISOString(),

@@ -184,9 +184,15 @@ export function useGoogleUsage(): GoogleUsage {
 /** Pick up the other devices' counts (and the shared cap). */
 export async function syncGoogleUsage(): Promise<void> {
   const cloud = await fetchAppSetting<UsageRecord>(USAGE_SETTING)
-  if (!cloud) return
   const local = readUsage()
+  if (!cloud || cloud.month !== local.month) {
+    // Cloud empty or last month's → this device's count becomes the shared one.
+    if (Object.keys(local.byDevice).length) void saveAppSetting(USAGE_SETTING, local)
+    return
+  }
   const merged = mergeUsage(local, cloud)
   if (cloud.limit) merged.limit = clampLimit(cloud.limit)
   writeUsage(merged, false)
+  // This device counted calls the cloud hasn't heard about yet.
+  if (JSON.stringify(merged.byDevice) !== JSON.stringify(cloud.byDevice)) void saveAppSetting(USAGE_SETTING, merged)
 }

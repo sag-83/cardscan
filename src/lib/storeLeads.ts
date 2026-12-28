@@ -786,8 +786,12 @@ export function linkLeadToContact(leadId: string, contactId: string) {
 /** Pull the other device's choices and merge them in (union). */
 export async function syncLeadUserState(): Promise<void> {
   const cloud = await fetchAppSetting<LeadUserState>(USER_SETTING)
-  if (!cloud) return
   const local = readUser()
+  if (!cloud) {
+    // Cloud has nothing yet (e.g. the table was just created) — share ours.
+    if (Object.keys(local.dismissed).length || Object.keys(local.links).length) void saveAppSetting(USER_SETTING, local)
+    return
+  }
   const merged: LeadUserState = {
     dismissed: { ...(cloud.dismissed ?? {}), ...local.dismissed },
     links: { ...(cloud.links ?? {}), ...local.links },
@@ -866,8 +870,13 @@ const MAPS_KEY_SETTING = 'maps_api_key'
 /** A device with no key of its own picks up the one saved on another device. */
 export async function syncMapsKeyFromCloud(): Promise<void> {
   const { useStore } = await import('../store/useStore')
-  if (useStore.getState().mapsApiKey.trim()) return
+  const mine = useStore.getState().mapsApiKey.trim()
   const cloud = await fetchAppSetting<string>(MAPS_KEY_SETTING)
+  if (mine) {
+    // Saved before the cloud table existed → upload it now for the other devices.
+    if (!cloud) void saveAppSetting(MAPS_KEY_SETTING, mine)
+    return
+  }
   if (typeof cloud === 'string' && cloud.trim()) useStore.getState().setMapsApiKey(cloud.trim())
 }
 

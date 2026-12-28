@@ -30,6 +30,7 @@ import {
   PIN_CACHE_EVENT,
 } from '../lib/customerMapPins'
 import { contactSearchScore } from '../lib/tripText'
+import { fuzzyScore } from '../lib/fuzzySearch'
 import { useCustomStatuses } from '../lib/customStatuses'
 import {
   CUSTOMER_COLOR,
@@ -344,6 +345,8 @@ export function TripMapPanel({
       .filter((row) => row.score > 0)
       .sort((a, b) => b.score - a.score
         || (a.contact.company || a.contact.name || '').localeCompare(b.contact.company || b.contact.name || ''))
+      // Only results close to the best one — no loosely related filler.
+      .filter((row, _i, all) => row.score >= all[0].score * 0.6)
       .slice(0, 8)
       .map((row) => row.contact)
   }, [query, contacts])
@@ -454,26 +457,29 @@ export function TripMapPanel({
     if (selectedLead && leadsLeft && !leadsLeft.some((l) => l.id === selectedLead.id)) setSelectedLead(null)
   }, [leadsLeft, selectedLead])
 
-  /** Stores to visit whose name / town matches the search. */
+  /** Stores to visit whose name / town matches the search (forgiving of spacing, "&" and typos). */
   const leadHits = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = query.trim()
     if (q.length < 2 || !leadsLeft?.length) return []
-    // Every word must appear somewhere (name, street, town, ZIP, phone);
-    // name matches rank first, then the busiest stores.
-    const words = q.split(/\s+/).filter(Boolean)
     const digits = q.replace(/\D/g, '')
+    const phoneSearch = digits.length >= 4 && digits.length >= q.replace(/[\s()+.-]/g, '').length - 1
     const scored: Array<{ lead: StoreLead; score: number }> = []
     for (const l of leadsLeft) {
-      const name = l.name.toLowerCase()
-      const hay = `${name} ${l.fullAddress.toLowerCase()} ${l.city.toLowerCase()} ${l.zip}`
-      const phoneHit = digits.length >= 4 && (l.phone ?? '').replace(/\D/g, '').includes(digits)
-      if (!phoneHit && !words.every((w) => hay.includes(w))) continue
-      const score = (name.startsWith(q) ? 4 : name.includes(q) ? 3 : words.every((w) => name.includes(w)) ? 2 : 1)
-        + (phoneHit ? 3 : 0)
-      scored.push({ lead: l, score })
+      let score = phoneSearch && (l.phone ?? '').replace(/\D/g, '').includes(digits) ? 100 : 0
+      if (!score) {
+        score = fuzzyScore(q, [
+          { text: l.name, weight: 100 },
+          { text: l.city, weight: 80 },
+          { text: l.fullAddress, weight: 60 },
+          { text: l.zip, weight: 60 },
+        ])
+      }
+      if (score > 0) scored.push({ lead: l, score })
     }
+    scored.sort((a, b) => b.score - a.score || (b.lead.reviews ?? 0) - (a.lead.reviews ?? 0))
+    const top = scored[0]?.score ?? 0
     return scored
-      .sort((a, b) => b.score - a.score || (b.lead.reviews ?? 0) - (a.lead.reviews ?? 0))
+      .filter((x) => x.score >= top * 0.6)
       .slice(0, 8)
       .map((x) => x.lead)
   }, [query, leadsLeft])
@@ -737,6 +743,7 @@ export function TripMapPanel({
       ...(selectedStopIds ? [...selectedStopIds] : []),
     ])
     const bounds = L.latLngBounds([])
+    let focusMarker: L.CircleMarker | null = null
     for (const pin of visible) {
       const isStart = routeMarks?.startId === pin.contactId
       const isEnd = routeMarks?.endId === pin.contactId
@@ -757,10 +764,9 @@ export function TripMapPanel({
       const fill = dayMeta
         ? dayMeta.color
         : mapPinColor(contactById.get(pin.contactId), filter, liveChips)
-      // While one card is focused, every other pin fades back so the one you
-      // searched for can't get lost in a cluster.
+      // The focused card is drawn bigger with a red ring; the others stay
+      // fully solid (no fading).
       const isFocus = focusId === pin.contactId
-      const dimmed = Boolean(focusId) && !isFocus && !isStart && !isEnd && !isVia
       const special = isStart || isEnd || isVia || dayMeta || highlighted
       // Solid pins with a white ring and a dark edge + shadow (cs-map-pin) so
       // they stand out on both street and satellite maps, at every zoom.
@@ -769,10 +775,9 @@ export function TripMapPanel({
         radius: (isFocus ? 11 : special ? 10 : pin.kind === 'customer' ? 8 : 7) + grow,
         color: isFocus ? '#ff3b30' : ring,
         weight: isFocus ? 3 : special ? 3 : 2,
-        opacity: dimmed ? 0.7 : 1,
+        opacity: 1,
         fillColor: fill,
-        // Fading the others while one card is focused stays clearly visible.
-        fillOpacity: dimmed ? 0.55 : 1,
+        fillOpacity: 1,
         className: 'cs-map-pin',
         // Touch: the map's nearest-pin tap handler does the picking.
         interactive: !COARSE_POINTER,
@@ -788,8 +793,11 @@ export function TripMapPanel({
               : pin.label
       marker.bindTooltip(tip, { direction: 'top', opacity: 0.95 })
       marker.addTo(layer)
+      if (isFocus) focusMarker = marker
       bounds.extend([pin.point.lat, pin.point.lng])
     }
+    // The picked pin sits on top of its neighbours instead of fading them.
+    focusMarker?.bringToFront()
 
     // Fit once when pins first appear — never again while refining or toggling
     // highlights (that was yanking the camera mid-zoom).
@@ -806,17 +814,17 @@ export function TripMapPanel({
     layer.clearLayers()
     if (!showLeads || !leadsLeft?.length) return
     const grow = zoom >= 15 ? 3 : zoom >= 12 ? 2 : zoom >= 9 ? 1 : 0
+    let leadFocus: L.CircleMarker | null = null
     for (const lead of leadsLeft) {
       const isFocus = selectedLead?.id === lead.id
-      const dimmed = Boolean(selectedLead) && !isFocus
       const marker = L.circleMarker([lead.lat, lead.lng], {
         renderer: leadRendererRef.current ?? undefined,
         radius: (isFocus ? 10 : 6) + grow,
         color: isFocus ? '#ff3b30' : '#fff',
         weight: isFocus ? 3 : 1.5,
-        opacity: dimmed ? 0.6 : 1,
+        opacity: 1,
         fillColor: isFocus ? '#ff3b30' : LEAD_COLOR,
-        fillOpacity: dimmed ? 0.45 : lead.closed ? 0.5 : 0.95,
+        fillOpacity: lead.closed ? 0.5 : 0.95,
         interactive: !COARSE_POINTER,
       })
       const rating = typeof lead.rating === 'number'
@@ -832,7 +840,9 @@ export function TripMapPanel({
       marker.on('mouseover', () => marker.setStyle({ weight: 3, color: isFocus ? '#ff3b30' : '#111' }))
       marker.on('mouseout', () => marker.setStyle({ weight: isFocus ? 3 : 1.5, color: isFocus ? '#ff3b30' : '#fff' }))
       marker.addTo(layer)
+      if (isFocus) leadFocus = marker
     }
+    leadFocus?.bringToFront()
   }, [showLeads, leadsLeft, zoom, selectedLead])
 
   // Big pulsing pin + name on the focused spot, above everything else.
@@ -1742,6 +1752,14 @@ export function TripMapPanel({
               boxShadow: '0 12px 28px rgba(0,0,0,0.35)',
               maxHeight: compact ? 200 : 280, overflowY: 'auto',
             }}>
+              {searchHits.length === 0 && leadHits.length === 0 && (
+                <div style={{ padding: '11px 11px 4px', fontSize: 13, fontWeight: 750, color: 'var(--text)' }}>
+                  No results for “{query.trim()}”
+                  <div style={{ fontSize: 11, fontWeight: 500, color: 'var(--text3)', marginTop: 2 }}>
+                    Nothing in your cards{leadsLeft?.length ? ' or the Google stores' : ''} is close to that.
+                  </div>
+                </div>
+              )}
               {searchHits.length > 0 && leadHits.length > 0 && (
                 <div style={sectionHead}>Your cards</div>
               )}
@@ -1829,11 +1847,13 @@ export function TripMapPanel({
                 {searchBusy === '__place__'
                   ? <Loader2 className="size-3.5 animate-spin" aria-hidden />
                   : <MapPin className="size-3.5" aria-hidden />}
-                Go to “{query.trim()}” on the map
+                {searchHits.length === 0 && leadHits.length === 0
+                  ? `Is “${query.trim()}” a town or address? Jump there`
+                  : `Go to “${query.trim()}” on the map`}
               </button>
-              {(searchNote || (searchHits.length === 0 && leadHits.length === 0)) && (
+              {searchNote && (
                 <div style={{ padding: '0 11px 9px', fontSize: 11, color: 'var(--text3)', lineHeight: 1.4 }}>
-                  {searchNote || 'No saved shop matches — you can still jump to the town.'}
+                  {searchNote}
                 </div>
               )}
             </div>

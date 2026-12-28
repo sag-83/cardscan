@@ -5,6 +5,7 @@
  */
 
 import type { Contact } from '../types/contact'
+import { fuzzyScore } from './fuzzySearch'
 
 /** Trim, lowercase, collapse whitespace. */
 export function normText(text: string | null | undefined): string {
@@ -65,31 +66,12 @@ export function distinctCities(contacts: Contact[]): string[] {
  * Looks at company, name, city, street and ZIP.
  */
 export function contactSearchScore(query: string, contact: Contact): number {
-  const q = normText(query)
-  if (q.length < 2) return 0
-  const qc = compactText(q)
-  const tokens = q.split(' ').filter(Boolean)
-
-  const fields: Array<[string, number]> = [
-    [contact.company ?? '', 100],
-    [contact.name ?? '', 95],
-    [contact.city ?? '', 80],
-    [contact.address ?? '', 60],
-    [contact.zip ?? '', 60],
-    [contact.area ?? '', 50],
-  ]
-
-  let best = 0
-  for (const [raw, weight] of fields) {
-    const hay = normText(raw)
-    if (!hay) continue
-    const hc = compactText(hay)
-    let s = 0
-    if (hay === q || (qc && hc === qc)) s = 1
-    else if (hay.startsWith(q) || (qc.length >= 3 && hc.startsWith(qc))) s = 0.9
-    else if (hay.includes(q) || (qc.length >= 3 && hc.includes(qc))) s = 0.75
-    else if (tokens.length > 1 && tokens.every((t) => hay.includes(t))) s = 0.7
-    best = Math.max(best, s * weight)
-  }
-  return best
+  return fuzzyScore(query, [
+    { text: contact.company ?? '', weight: 100 },
+    { text: contact.name ?? '', weight: 95 },
+    { text: contact.city ?? '', weight: 80 },
+    { text: contact.address ?? '', weight: 60 },
+    { text: contact.zip ?? '', weight: 60 },
+    { text: contact.area ?? '', weight: 50 },
+  ])
 }

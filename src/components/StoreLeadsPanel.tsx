@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react'
-import { Download, ExternalLink, Loader2, Navigation, Phone, Plus, ScanLine, X } from 'lucide-react'
+import { Clock, Download, ExternalLink, EyeOff, Globe, Loader2, LocateFixed, MapPin, Navigation, Phone, Plus, ScanLine, Share2, X } from 'lucide-react'
 import { CODE_TO_NAME } from '../lib/mapBoundaries'
 import { GOOGLE_FREE_PER_MONTH, KIND_LABEL, hardCap, type GoogleCallKind, type GoogleUsage } from '../lib/googleUsage'
 import { fetchLeadDetails, type FetchProgress, type LeadDetails, type LeadSource, type LoadedStateLeads, type StoreLead } from '../lib/storeLeads'
@@ -206,7 +206,43 @@ function FragmentRow({ label, used, cap }: { label: string; used: number; cap: n
   )
 }
 
-/** Bottom sheet for a tapped grey store pin. */
+/** ★★★★☆ with partial-star rounding to the nearest half. */
+export function Stars({ value, size = 12 }: { value: number; size?: number }) {
+  const full = Math.floor(value + 0.25)
+  const half = value - full >= 0.25 && value - full < 0.75
+  return (
+    <span aria-label={`${value.toFixed(1)} stars`} style={{ color: '#f4b400', fontSize: size, letterSpacing: -0.5, whiteSpace: 'nowrap' }}>
+      {'★'.repeat(Math.min(5, full))}{half ? '⯪' : ''}
+      <span style={{ color: 'var(--border)' }}>{'★'.repeat(Math.max(0, 5 - full - (half ? 1 : 0)))}</span>
+    </span>
+  )
+}
+
+/** Small "from Google · not visited yet" tag — marks data that isn't one of your cards. */
+export function GoogleLeadBadge({ small = false }: { small?: boolean }) {
+  return (
+    <span style={{
+      display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0,
+      padding: small ? '1px 6px' : '2px 8px', borderRadius: 99,
+      fontSize: small ? 10 : 10.5, fontWeight: 800, letterSpacing: 0.2,
+      background: 'rgba(66,133,244,.13)', color: '#4285f4', border: '1px solid rgba(66,133,244,.35)',
+    }}>
+      <span aria-hidden style={{ fontWeight: 900 }}>
+        <span style={{ color: '#4285f4' }}>G</span>
+      </span>
+      Google · not visited yet
+    </span>
+  )
+}
+
+/** "Open · 10 AM – 7 PM today" from Google's weekday lines. */
+function todayLine(info: LeadDetails | null): string {
+  if (!info?.hours.length) return ''
+  const line = info.hours[(new Date().getDay() + 6) % 7] ?? ''
+  return line.replace(/^[^:]+:\s*/, '').replace(/:00/g, '')
+}
+
+/** Google Maps–style card for a tapped grey store (pin or search result). */
 export function LeadSheet({
   lead, onScan, onAdd, onDismiss, onClose,
 }: {
@@ -218,75 +254,42 @@ export function LeadSheet({
 }) {
   const [details, setDetails] = useState<LeadDetails | null | 'loading'>(lead.source === 'google' ? 'loading' : null)
   const [allHours, setAllHours] = useState(false)
+  const [openReview, setOpenReview] = useState<number | null>(null)
+  const [tab, setTab] = useState<'overview' | 'reviews'>('overview')
   useEffect(() => {
     let alive = true
     setAllHours(false)
+    setOpenReview(null)
+    setTab('overview')
     if (lead.source !== 'google') { setDetails(null); return }
     setDetails('loading')
     void fetchLeadDetails(lead).then((d) => { if (alive) setDetails(d) })
     return () => { alive = false }
   }, [lead])
   const info = details && details !== 'loading' ? details : null
-  const today = info?.hours.length ? info.hours[(new Date().getDay() + 6) % 7] : ''
+  const today = todayLine(info)
   const dir = `https://www.google.com/maps/dir/?api=1&destination=${lead.lat},${lead.lng}`
     + (lead.source === 'google' ? `&destination_place_id=${encodeURIComponent(lead.id.slice(2))}` : '')
+  const site = lead.website?.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '')
+
   return (
     <div style={{
       position: 'absolute', left: 10, right: 10, bottom: 10, zIndex: 500,
-      maxWidth: 620, maxHeight: '70%', overflowY: 'auto',
-      background: 'var(--bg2)', borderRadius: 14, padding: 12,
-      border: `1.5px solid ${LEAD_COLOR}`, boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
+      maxWidth: 560, maxHeight: '78%', overflowY: 'auto', overscrollBehavior: 'contain',
+      background: 'var(--bg2)', borderRadius: 16, border: '1.5px solid rgba(66,133,244,.45)',
+      boxShadow: '0 12px 32px rgba(0,0,0,0.32)',
     }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--text)' }}>{lead.name}</div>
-          <div style={{ fontSize: 11.5, color: 'var(--text3)', marginTop: 3, lineHeight: 1.4 }}>
-            Not visited yet
-            {typeof lead.rating === 'number' && ` · ★ ${lead.rating.toFixed(1)}${lead.reviews ? ` (${lead.reviews})` : ''}`}
-            {lead.fullAddress ? ` · ${lead.fullAddress}` : ''}
-          </div>
-          {lead.closed && (
-            <div style={{ fontSize: 11.5, fontWeight: 750, color: 'var(--chip-danger-fg)', marginTop: 3 }}>
-              Google says {lead.closed === 'permanent' ? 'permanently' : 'temporarily'} closed
-            </div>
-          )}
-        </div>
-        <button type="button" onClick={onClose} aria-label="Close" style={ghost}>
-          <X className="size-3.5" aria-hidden />
-        </button>
-      </div>
-      {details === 'loading' && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 11.5, color: 'var(--text3)' }}>
-          <Loader2 className="size-3.5 animate-spin" aria-hidden /> Loading photos and hours from Google…
-        </div>
-      )}
-      {info?.limited && (
-        <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--text3)' }}>
-          Free photo &amp; hours lookups are used up this month — use Google Maps below to see the store.
-        </div>
-      )}
+      {/* Photos, like the top of a Google Maps place */}
       {info && info.photos.length > 0 && (
-        <div style={{ display: 'flex', gap: 6, marginTop: 8, overflowX: 'auto' }}>
+        <div style={{ display: 'flex', gap: 3, overflowX: 'auto', borderRadius: '14px 14px 0 0' }}>
           {info.photos.map((ph, i) => (
-            <a
-              key={i}
-              href={lead.mapsUrl || dir}
-              target="_blank"
-              rel="noreferrer"
+            <a key={i} href={lead.mapsUrl || dir} target="_blank" rel="noreferrer"
               title={ph.by ? `Photo: ${ph.by}` : 'Open in Google Maps'}
-              style={{ flexShrink: 0, position: 'relative', display: 'block' }}
-            >
-              <img
-                src={ph.url}
-                alt={`${lead.name} photo ${i + 1}`}
-                loading="lazy"
-                style={{ height: 96, width: 'auto', maxWidth: 170, borderRadius: 8, objectFit: 'cover', display: 'block', background: 'var(--bg3)' }}
-              />
+              style={{ flex: info.photos.length === 1 ? 1 : '0 0 auto', position: 'relative', display: 'block' }}>
+              <img src={ph.url} alt={`${lead.name} photo ${i + 1}`} loading="lazy"
+                style={{ height: 130, width: info.photos.length === 1 ? '100%' : 'auto', maxWidth: info.photos.length === 1 ? undefined : 260, objectFit: 'cover', display: 'block', background: 'var(--bg3)' }} />
               {ph.by && (
-                <span style={{
-                  position: 'absolute', left: 4, bottom: 4, right: 4, fontSize: 9, color: '#fff',
-                  textShadow: '0 1px 2px rgba(0,0,0,.8)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                }}>
+                <span style={{ position: 'absolute', left: 6, bottom: 4, right: 6, fontSize: 9, color: '#fff', textShadow: '0 1px 2px rgba(0,0,0,.85)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                   {ph.by}
                 </span>
               )}
@@ -294,56 +297,212 @@ export function LeadSheet({
           ))}
         </div>
       )}
-      {info && (info.hours.length > 0 || info.summary) && (
-        <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text2)', lineHeight: 1.45 }}>
-          {info.summary && <div style={{ marginBottom: 3 }}>{info.summary}</div>}
-          {info.hours.length > 0 && (
-            <div>
-              {typeof info.openNow === 'boolean' && (
-                <b style={{ color: info.openNow ? '#34c759' : 'var(--chip-danger-fg)' }}>
-                  {info.openNow ? 'Open now' : 'Closed now'}{' · '}
-                </b>
+
+      <div style={{ padding: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--text)', lineHeight: 1.25 }}>{lead.name}</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 3, fontSize: 12, color: 'var(--text2)' }}>
+              {typeof lead.rating === 'number' && (
+                <>
+                  <b>{lead.rating.toFixed(1)}</b>
+                  <Stars value={lead.rating} />
+                  {lead.reviews ? <span style={{ color: 'var(--text3)' }}>({lead.reviews.toLocaleString()})</span> : null}
+                  <span style={{ color: 'var(--text3)' }}>·</span>
+                </>
               )}
-              {allHours
-                ? info.hours.map((h) => <div key={h}>{h}</div>)
-                : <>Today: {today.replace(/^[^:]+:\s*/, '')}</>}
-              {' '}
-              <button type="button" onClick={() => setAllHours((v) => !v)} style={linkBtn}>
-                {allHours ? 'less' : 'all hours'}
-              </button>
+              <span style={{ color: 'var(--text3)' }}>{info?.category || 'Jewelry store'}</span>
             </div>
+            <div style={{ marginTop: 5 }}><GoogleLeadBadge /></div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" style={ghost}>
+            <X className="size-3.5" aria-hidden />
+          </button>
+        </div>
+
+        {/* Overview / Reviews, like Google Maps */}
+        <div role="tablist" style={{ display: 'flex', gap: 18, marginTop: 10, borderBottom: '1px solid var(--border2)' }}>
+          {(['overview', 'reviews'] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              onClick={() => setTab(t)}
+              style={{
+                background: 'none', border: 'none', padding: '6px 2px', cursor: 'pointer', fontSize: 13, fontWeight: 750,
+                color: tab === t ? 'var(--accent)' : 'var(--text3)',
+                borderBottom: `2.5px solid ${tab === t ? 'var(--accent)' : 'transparent'}`, marginBottom: -1,
+              }}
+            >
+              {t === 'overview' ? 'Overview' : `Reviews${info?.reviews.length ? ` (${info.reviews.length})` : ''}`}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'overview' && (<>
+        {/* Round action buttons, Google Maps style */}
+        <div style={{ display: 'flex', gap: 6, marginTop: 10, overflowX: 'auto', paddingBottom: 2 }}>
+          <RoundAction primary label="Directions" href={dir} icon={<Navigation className="size-4" aria-hidden />} />
+          <RoundAction primary label="Scan card" onClick={onScan} icon={<ScanLine className="size-4" aria-hidden />} />
+          <RoundAction
+            label="Share"
+            onClick={() => {
+              const url = lead.mapsUrl || dir
+              const text = [lead.name, lead.fullAddress].filter(Boolean).join(' — ')
+              if (navigator.share) void navigator.share({ title: lead.name, text, url }).catch(() => {})
+              else void navigator.clipboard?.writeText(`${text}\n${url}`)
+            }}
+            icon={<Share2 className="size-4" aria-hidden />}
+          />
+          <RoundAction label="Add" onClick={onAdd} icon={<Plus className="size-4" aria-hidden />} />
+          {lead.phone && <RoundAction label="Call" href={`tel:${lead.phone.replace(/[^\d+]/g, '')}`} icon={<Phone className="size-4" aria-hidden />} />}
+          {lead.website && <RoundAction label="Website" href={lead.website} icon={<Globe className="size-4" aria-hidden />} />}
+          {lead.mapsUrl && <RoundAction label="Google Maps" href={lead.mapsUrl} icon={<ExternalLink className="size-4" aria-hidden />} />}
+          <RoundAction label="Hide" onClick={onDismiss} icon={<EyeOff className="size-4" aria-hidden />} />
+        </div>
+
+        {/* Info rows */}
+        <div style={{ marginTop: 8, borderTop: '1px solid var(--border2)' }}>
+          {lead.fullAddress && (
+            <InfoRow icon={<MapPin className="size-4" aria-hidden />}>
+              <a href={lead.mapsUrl || dir} target="_blank" rel="noreferrer" style={{ color: 'var(--text)', textDecoration: 'none' }}>{lead.fullAddress}</a>
+            </InfoRow>
+          )}
+          {lead.closed && (
+            <InfoRow icon={<Clock className="size-4" aria-hidden />}>
+              <b style={{ color: 'var(--chip-danger-fg)' }}>{lead.closed === 'permanent' ? 'Permanently closed' : 'Temporarily closed'}</b>
+            </InfoRow>
+          )}
+          {!lead.closed && info && info.hours.length > 0 && (
+            <InfoRow icon={<Clock className="size-4" aria-hidden />}>
+              <button type="button" onClick={() => setAllHours((v) => !v)} style={{ ...linkBtn, color: 'var(--text)', fontWeight: 500, textAlign: 'left' }}>
+                <StatusLine text={info.statusLine || (today ? `Today ${today}` : 'Hours')} />{' '}
+                <span style={{ color: 'var(--accent)' }}>{allHours ? '▲' : '▼'}</span>
+              </button>
+              {allHours && (
+                <div style={{ marginTop: 3, color: 'var(--text2)', fontSize: 12, lineHeight: 1.55 }}>
+                  {info.hours.map((h, i) => (
+                    <div key={h} style={{ fontWeight: i === (new Date().getDay() + 6) % 7 ? 800 : 400 }}>{h}</div>
+                  ))}
+                </div>
+              )}
+            </InfoRow>
+          )}
+          {lead.phone && (
+            <InfoRow icon={<Phone className="size-4" aria-hidden />}>
+              <a href={`tel:${lead.phone.replace(/[^\d+]/g, '')}`} style={{ color: 'var(--text)', textDecoration: 'none' }}>{lead.phone}</a>
+            </InfoRow>
+          )}
+          {site && (
+            <InfoRow icon={<Globe className="size-4" aria-hidden />}>
+              <a href={lead.website} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', textDecoration: 'none', wordBreak: 'break-all' }}>{site}</a>
+            </InfoRow>
+          )}
+          {info?.plusCode && (
+            <InfoRow icon={<LocateFixed className="size-4" aria-hidden />}>
+              <span style={{ color: 'var(--text2)' }}>{info.plusCode}</span>
+            </InfoRow>
           )}
         </div>
-      )}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-        <button type="button" onClick={onScan} style={btn(true)}>
-          <ScanLine className="size-3.5 shrink-0" aria-hidden />
-          Visited — scan card
-        </button>
-        <button type="button" onClick={onAdd} style={btn(false)}>
-          <Plus className="size-3.5 shrink-0" aria-hidden />
-          Add without card
-        </button>
-        {lead.phone && (
-          <a href={`tel:${lead.phone.replace(/[^\d+]/g, '')}`} style={{ ...btn(false), textDecoration: 'none' }}>
-            <Phone className="size-3.5 shrink-0" aria-hidden />
-            Call
-          </a>
+
+        {details === 'loading' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 11.5, color: 'var(--text3)' }}>
+            <Loader2 className="size-3.5 animate-spin" aria-hidden /> Loading photos, hours and reviews from Google…
+          </div>
         )}
-        <a href={dir} target="_blank" rel="noreferrer" style={{ ...btn(false), textDecoration: 'none' }}>
-          <Navigation className="size-3.5 shrink-0" aria-hidden />
-          Directions
-        </a>
-        {lead.mapsUrl && (
-          <a href={lead.mapsUrl} target="_blank" rel="noreferrer" style={{ ...btn(false), textDecoration: 'none' }}>
-            <ExternalLink className="size-3.5 shrink-0" aria-hidden />
-            Google Maps
-          </a>
+        {info?.limited && (
+          <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--text3)' }}>
+            Free photo, hours &amp; review lookups are used up this month — tap Google Maps to see them there.
+          </div>
         )}
-        <button type="button" onClick={onDismiss} style={{ ...btn(false), color: 'var(--text3)' }}>
-          Not a fit — hide
-        </button>
+        {info?.summary && <div style={{ marginTop: 8, fontSize: 12.5, color: 'var(--text2)', lineHeight: 1.45 }}>{info.summary}</div>}
+        </>)}
+
+        {tab === 'reviews' && info && info.reviews.length === 0 && details !== 'loading' && (
+          <div style={{ marginTop: 10, fontSize: 12.5, color: 'var(--text3)' }}>
+            {info.limited ? 'Free review lookups are used up this month.' : 'No written reviews from Google yet.'}{' '}
+            {lead.mapsUrl && <a href={lead.mapsUrl} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)' }}>Open in Google Maps</a>}
+          </div>
+        )}
+        {tab === 'reviews' && info && info.reviews.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            {typeof lead.rating === 'number' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <span style={{ fontSize: 28, fontWeight: 800, color: 'var(--text)' }}>{lead.rating.toFixed(1)}</span>
+                <div>
+                  <Stars value={lead.rating} size={14} />
+                  <div style={{ fontSize: 11.5, color: 'var(--text3)' }}>{lead.reviews?.toLocaleString() ?? ''} reviews on Google</div>
+                </div>
+              </div>
+            )}
+            {info.reviews.map((r, i) => (
+              <div key={i} style={{ padding: '6px 0', borderBottom: i < info.reviews.length - 1 ? '1px solid var(--border2)' : 'none' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text2)' }}>
+                  <b style={{ color: 'var(--text)' }}>{r.author}</b>
+                  {typeof r.rating === 'number' && <Stars value={r.rating} size={11} />}
+                  {r.when && <span style={{ color: 'var(--text3)' }}>{r.when}</span>}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpenReview((v) => (v === i ? null : i))}
+                  style={{
+                    ...linkBtn, color: 'var(--text2)', fontWeight: 400, textAlign: 'left', fontSize: 12, lineHeight: 1.45, marginTop: 2,
+                    display: '-webkit-box', WebkitLineClamp: openReview === i ? 'unset' : 3, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+                  } as CSSProperties}
+                >
+                  {r.text}
+                </button>
+              </div>
+            ))}
+            {lead.mapsUrl && (
+              <a href={lead.mapsUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-block', marginTop: 4, fontSize: 12, fontWeight: 700, color: 'var(--accent)', textDecoration: 'none' }}>
+                All {lead.reviews ? lead.reviews.toLocaleString() : ''} reviews on Google Maps →
+              </a>
+            )}
+          </div>
+        )}
       </div>
+    </div>
+  )
+}
+
+/** First word ("Open" / "Closed") in green / red, the rest plain — like Google Maps. */
+function StatusLine({ text }: { text: string }) {
+  const m = text.match(/^(Open 24 hours|Open|Closed)(.*)$/)
+  if (!m) return <span>{text}</span>
+  const open = m[1].startsWith('Open')
+  return (
+    <span>
+      <b style={{ color: open ? '#1e8e3e' : 'var(--chip-danger-fg)' }}>{m[1]}</b>{m[2]}
+    </span>
+  )
+}
+
+function RoundAction({ label, icon, onClick, href, primary = false }: {
+  label: string; icon: React.ReactNode; onClick?: () => void; href?: string; primary?: boolean
+}) {
+  const circle: CSSProperties = {
+    width: 38, height: 38, borderRadius: 99, display: 'flex', alignItems: 'center', justifyContent: 'center',
+    background: primary ? 'var(--accent)' : 'rgba(66,133,244,.12)', color: primary ? '#fff' : 'var(--accent)',
+    border: primary ? 'none' : '1px solid rgba(66,133,244,.3)',
+  }
+  const wrap: CSSProperties = {
+    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, minWidth: 58, flexShrink: 0,
+    fontSize: 10.5, fontWeight: 700, color: 'var(--text2)', textDecoration: 'none',
+    background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+  }
+  const body = (<><span style={circle}>{icon}</span>{label}</>)
+  return href
+    ? <a href={href} target="_blank" rel="noreferrer" style={wrap}>{body}</a>
+    : <button type="button" onClick={onClick} style={wrap}>{body}</button>
+}
+
+function InfoRow({ icon, children }: { icon: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '8px 2px', borderBottom: '1px solid var(--border2)', fontSize: 12.5 }}>
+      <span style={{ color: 'var(--accent)', flexShrink: 0, marginTop: 1 }}>{icon}</span>
+      <div style={{ minWidth: 0, flex: 1 }}>{children}</div>
     </div>
   )
 }

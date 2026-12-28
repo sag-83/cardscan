@@ -896,8 +896,24 @@ export interface LeadDetails {
   hours: string[]
   openNow?: boolean
   summary?: string
+  /** Google's category, e.g. "Jewelry store". */
+  category?: string
+  /** "Open · Closes 7 PM" / "Closed · Opens 10:30 AM Tue" — like Google Maps. */
+  statusLine?: string
+  /** Plus code, e.g. "GJRQ+MF Metuchen, New Jersey". */
+  plusCode?: string
+  /** Newest-first Google reviews (up to 5). */
+  reviews: LeadReview[]
   /** Free allowance for store details used up this month. */
   limited?: boolean
+}
+
+export interface LeadReview {
+  author: string
+  authorUrl?: string
+  rating?: number
+  when?: string
+  text: string
 }
 
 const detailsCache = new Map<string, Promise<LeadDetails | null>>()
@@ -908,14 +924,15 @@ export function fetchLeadDetails(lead: StoreLead): Promise<LeadDetails | null> {
   const hit = detailsCache.get(lead.id)
   if (hit) return hit
   if (!googleCallAllowed('details')) {
-    return Promise.resolve({ photos: [], hours: [], limited: true })
+    return Promise.resolve({ photos: [], hours: [], reviews: [], limited: true })
   }
   const job = (async () => {
     try {
       const Place = await placeClass()
       const place = new Place({ id: lead.id.slice(2) })
       countGoogleCall('details')
-      await place.fetchFields({ fields: ['photos', 'regularOpeningHours', 'editorialSummary'] })
+      // Same billed call as hours; reviews + category come along with it.
+      await place.fetchFields({ fields: ['photos', 'regularOpeningHours', 'editorialSummary', 'reviews', 'primaryTypeDisplayName', 'plusCode'] })
       // Each photo shown is its own billed call — at most 2, inside the free amount.
       const photoCount = Math.min(2, googleCallsLeft('photos'))
       if (photoCount > 0) countGoogleCall('photos', Math.min(photoCount, (place.photos ?? []).length))
@@ -931,6 +948,16 @@ export function fetchLeadDetails(lead: StoreLead): Promise<LeadDetails | null> {
         hours: (place.regularOpeningHours?.weekdayDescriptions ?? []) as string[],
         openNow: typeof openNow === 'boolean' ? openNow : undefined,
         summary: place.editorialSummary || undefined,
+        category: place.primaryTypeDisplayName || undefined,
+        statusLine: openingStatusLine(place.regularOpeningHours?.periods, openNow),
+        plusCode: place.plusCode?.compoundCode || place.plusCode?.globalCode || undefined,
+        reviews: ((place.reviews ?? []) as any[]).slice(0, 5).map((r) => ({
+          author: r.authorAttribution?.displayName || 'Google user',
+          authorUrl: r.authorAttribution?.uri || undefined,
+          rating: typeof r.rating === 'number' ? r.rating : undefined,
+          when: r.relativePublishTimeDescription || undefined,
+          text: String(r.text ?? '').trim(),
+        })).filter((r: LeadReview) => r.text),
       }
     } catch {
       detailsCache.delete(lead.id)
@@ -939,4 +966,48 @@ export function fetchLeadDetails(lead: StoreLead): Promise<LeadDetails | null> {
   })()
   detailsCache.set(lead.id, job)
   return job
+}
+
+// ─── "Open · Closes 7 PM" / "Closed · Opens 10:30 AM Tue" ─────────────────
+
+interface HoursPoint { day: number; hour: number; minute: number }
+interface HoursPeriod { open?: HoursPoint | null; close?: HoursPoint | null }
+
+function clock(h: number, m: number): string {
+  const ampm = h >= 12 ? 'PM' : 'AM'
+  const hh = h % 12 || 12
+  return m ? `${hh}:${String(m).padStart(2, '0')} ${ampm}` : `${hh} ${ampm}`
+}
+const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/**
+ * Google Maps' status line from the store's weekly periods (day 0 = Sunday).
+ * Uses this device's clock — fine for stores in your own time zone.
+ */
+export function openingStatusLine(periods: HoursPeriod[] | undefined, openNow?: boolean, now = new Date()): string | undefined {
+  if (!periods?.length) return undefined
+  // Open 24 hours: one period, opens Sunday 00:00, no close.
+  if (periods.length === 1 && periods[0].open && !periods[0].close) return 'Open 24 hours'
+  const week = 7 * 24 * 60
+  const nowMin = now.getDay() * 1440 + now.getHours() * 60 + now.getMinutes()
+  const toMin = (p: HoursPoint) => p.day * 1440 + p.hour * 60 + p.minute
+  let isOpen = false
+  let closesAt: HoursPoint | null = null
+  let nextOpen: { p: HoursPoint; wait: number } | null = null
+  for (const per of periods) {
+    if (!per.open) continue
+    const o = toMin(per.open)
+    let c = per.close ? toMin(per.close) : o + week
+    if (c <= o) c += week
+    for (const shift of [-week, 0]) {
+      if (nowMin >= o + shift && nowMin < c + shift) { isOpen = true; closesAt = per.close ?? null }
+    }
+    const wait = (o - nowMin + week) % week
+    if (!nextOpen || wait < nextOpen.wait) nextOpen = { p: per.open, wait }
+  }
+  const open = typeof openNow === 'boolean' ? openNow : isOpen
+  if (open) return closesAt ? `Open · Closes ${clock(closesAt.hour, closesAt.minute)}` : 'Open'
+  if (!nextOpen) return 'Closed'
+  const sameDay = nextOpen.p.day === now.getDay() && nextOpen.wait < 1440
+  return `Closed · Opens ${clock(nextOpen.p.hour, nextOpen.p.minute)}${sameDay ? '' : ` ${DAY[nextOpen.p.day]}`}`
 }

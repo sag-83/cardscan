@@ -68,7 +68,7 @@ import {
 } from '../lib/storeLeads'
 import { mapsKeyAvailable } from '../lib/storeHours'
 import { googleCallsLeft, useGoogleUsage } from '../lib/googleUsage'
-import { LEAD_COLOR, LeadSheet, LeadsStrip, StoreLeadsPanel, type LeadRunNote, type LeadStats } from './StoreLeadsPanel'
+import { GoogleLeadBadge, LEAD_COLOR, LeadSheet, LeadsStrip, Stars, StoreLeadsPanel, type LeadRunNote, type LeadStats } from './StoreLeadsPanel'
 import { CODE_TO_NAME } from '../lib/mapBoundaries'
 
 export type { TripMapFilter }
@@ -458,9 +458,24 @@ export function TripMapPanel({
   const leadHits = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (q.length < 2 || !leadsLeft?.length) return []
-    return leadsLeft
-      .filter((l) => l.name.toLowerCase().includes(q) || l.city.toLowerCase().startsWith(q))
-      .slice(0, 5)
+    // Every word must appear somewhere (name, street, town, ZIP, phone);
+    // name matches rank first, then the busiest stores.
+    const words = q.split(/\s+/).filter(Boolean)
+    const digits = q.replace(/\D/g, '')
+    const scored: Array<{ lead: StoreLead; score: number }> = []
+    for (const l of leadsLeft) {
+      const name = l.name.toLowerCase()
+      const hay = `${name} ${l.fullAddress.toLowerCase()} ${l.city.toLowerCase()} ${l.zip}`
+      const phoneHit = digits.length >= 4 && (l.phone ?? '').replace(/\D/g, '').includes(digits)
+      if (!phoneHit && !words.every((w) => hay.includes(w))) continue
+      const score = (name.startsWith(q) ? 4 : name.includes(q) ? 3 : words.every((w) => name.includes(w)) ? 2 : 1)
+        + (phoneHit ? 3 : 0)
+      scored.push({ lead: l, score })
+    }
+    return scored
+      .sort((a, b) => b.score - a.score || (b.lead.reviews ?? 0) - (a.lead.reviews ?? 0))
+      .slice(0, 8)
+      .map((x) => x.lead)
   }, [query, leadsLeft])
 
   const runLeadFetch = async (source: LeadSource, fresh = false) => {
@@ -1692,7 +1707,7 @@ export function TripMapPanel({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search shop, city…"
+              placeholder={leadsLeft?.length ? 'Search your cards & Google stores…' : 'Search shop, city…'}
               aria-label="Search map pins"
               style={{
                 width: '100%', boxSizing: 'border-box',
@@ -1727,6 +1742,9 @@ export function TripMapPanel({
               boxShadow: '0 12px 28px rgba(0,0,0,0.35)',
               maxHeight: compact ? 200 : 280, overflowY: 'auto',
             }}>
+              {searchHits.length > 0 && leadHits.length > 0 && (
+                <div style={sectionHead}>Your cards</div>
+              )}
               {searchHits.map((contact) => {
                 const pin = pinById.get(contact.id)
                 const where = [contact.city, contact.state].filter(Boolean).join(', ')
@@ -1754,6 +1772,11 @@ export function TripMapPanel({
                   </button>
                 )
               })}
+              {leadHits.length > 0 && (
+                <div style={{ ...sectionHead, color: '#4285f4', background: 'rgba(66,133,244,.08)' }}>
+                  From Google · not visited yet ({leadState})
+                </div>
+              )}
               {leadHits.map((lead) => (
                 <button
                   key={lead.id}
@@ -1763,19 +1786,32 @@ export function TripMapPanel({
                     setSelected(null)
                     setPlaceFocus(null)
                     setSelectedLead(lead)
-                    mapRef.current?.flyTo([lead.lat, lead.lng], 16, { duration: 0.6 })
+                    // Close enough to see the storefront's block.
+                    mapRef.current?.flyTo([lead.lat, lead.lng], 17, { duration: 0.6 })
                     setQuery('')
                   }}
                   style={{
                     display: 'block', width: '100%', textAlign: 'left',
                     padding: '9px 11px', border: 'none', borderBottom: '1px solid var(--border2)',
-                    background: 'transparent', cursor: 'pointer', color: 'var(--text)',
+                    borderLeft: '3px solid #4285f4',
+                    background: 'rgba(66,133,244,.04)', cursor: 'pointer', color: 'var(--text)',
                   }}
                 >
-                  <div style={{ fontSize: 12.5, fontWeight: 750 }}>{lead.name}</div>
-                  <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>
-                    <span style={{ color: LEAD_COLOR, fontWeight: 750 }}>Store to visit</span>
-                    {lead.city ? ` · ${lead.city}` : ''}
+                  <div style={{ fontSize: 12.5, fontWeight: 750, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {lead.name}
+                    <GoogleLeadBadge small />
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                    {typeof lead.rating === 'number' && (
+                      <>
+                        <b style={{ color: 'var(--text2)' }}>{lead.rating.toFixed(1)}</b>
+                        <Stars value={lead.rating} size={10.5} />
+                        {lead.reviews ? `(${lead.reviews})` : ''}
+                        <span>·</span>
+                      </>
+                    )}
+                    <span>{lead.fullAddress || lead.city || 'Address on Google Maps'}</span>
+                    {lead.closed && <b style={{ color: 'var(--chip-danger-fg)' }}>· closed</b>}
                   </div>
                 </button>
               ))}
@@ -2050,6 +2086,11 @@ function ModeChip({
       {label}
     </button>
   )
+}
+
+const sectionHead: CSSProperties = {
+  padding: '5px 11px', fontSize: 10.5, fontWeight: 800, textTransform: 'uppercase', letterSpacing: 0.3,
+  color: 'var(--text3)', background: 'var(--bg3)', borderBottom: '1px solid var(--border2)',
 }
 
 const iconBtnStyle: CSSProperties = {

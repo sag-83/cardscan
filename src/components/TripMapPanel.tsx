@@ -46,6 +46,25 @@ import {
   buildBoundaryLayers,
   type BoundaryFilter,
 } from '../lib/mapBoundaries'
+import { normalizeStateValue } from '../lib/usStates'
+import {
+  buildCoverIndex,
+  dismissLead,
+  downloadLeadsCsv,
+  fetchGoogleLeads,
+  fetchOsmLeads,
+  leadToContact,
+  linkLeadToContact,
+  loadStateLeads,
+  undismissLead,
+  useLeadUserState,
+  type FetchProgress,
+  type LeadSource,
+  type LoadedStateLeads,
+  type StoreLead,
+} from '../lib/storeLeads'
+import { mapsKeyAvailable } from '../lib/storeHours'
+import { LEAD_COLOR, LeadSheet, StoreLeadsPanel, type LeadStats } from './StoreLeadsPanel'
 
 export type { TripMapFilter }
 /** Tap a pin to apply this role without opening the sheet first. */
@@ -159,6 +178,8 @@ export function TripMapPanel({
   const mapEl = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const layerRef = useRef<L.LayerGroup | null>(null)
+  const leadLayerRef = useRef<L.LayerGroup | null>(null)
+  const leadRendererRef = useRef<L.Canvas | null>(null)
   /** Top-most layer: the big marker on whatever was just searched / tapped. */
   const focusLayerRef = useRef<L.LayerGroup | null>(null)
   const routeLayerRef = useRef<L.LayerGroup | null>(null)
@@ -236,12 +257,17 @@ export function TripMapPanel({
   /** A searched town / address with no card of its own ("Go to …"). */
   const [placeFocus, setPlaceFocus] = useState<{ point: { lat: number; lng: number }; label: string } | null>(null)
   /** What the map is pointing at: the selected card, else a searched place. */
+  /** A grey "store to visit" pin that was tapped. */
+  const [selectedLead, setSelectedLead] = useState<StoreLead | null>(null)
   const focusTarget = useMemo(
     () => (selected
       ? { point: selected.point, label: selected.label, contactId: selected.contactId }
-      : placeFocus ? { ...placeFocus, contactId: undefined as string | undefined } : null),
-    [selected, placeFocus],
+      : selectedLead
+        ? { point: { lat: selectedLead.lat, lng: selectedLead.lng }, label: selectedLead.name, contactId: undefined as string | undefined }
+        : placeFocus ? { ...placeFocus, contactId: undefined as string | undefined } : null),
+    [selected, selectedLead, placeFocus],
   )
+  useEffect(() => { if (selected) setSelectedLead(null) }, [selected])
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const detailContactId = useStore((s) => s.detailContactId)
@@ -338,6 +364,119 @@ export function TripMapPanel({
   }, [contacts, pins])
   const [showUnplaced, setShowUnplaced] = useState(false)
 
+  // ── Stores to visit (every jewelry store in a state, minus your cards) ──
+  const allContacts = useStore((s) => s.contacts)
+  const lastScanner = useStore((s) => s.lastScanner)
+  const setPendingLead = useStore((s) => s.setPendingLead)
+  const setActiveScreen = useStore((s) => s.setActiveScreen)
+  const setEditModal = useStore((s) => s.setEditModal)
+  const showToast = useStore((s) => s.showToast)
+  const mapsApiKey = useStore((s) => s.mapsApiKey)
+  const hasMapsKey = useMemo(() => mapsKeyAvailable() || Boolean(mapsApiKey.trim()), [mapsApiKey])
+  const leadUser = useLeadUserState()
+  const [showLeads, setShowLeads] = useState(() => localStorage.getItem('cs_trip_show_leads_v1') === '1')
+  const [leadsOpen, setLeadsOpen] = useState(false)
+  const [leadState, setLeadState] = useState(() => (
+    localStorage.getItem('cs_trip_leads_state_v1') || normalizeStateValue(boundaryFilter.state) || 'NJ'
+  ))
+  const [leadData, setLeadData] = useState<LoadedStateLeads | null>(null)
+  const [leadBusy, setLeadBusy] = useState<{ source: LeadSource; progress?: FetchProgress } | null>(null)
+  const [leadError, setLeadError] = useState('')
+  const leadAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    try { localStorage.setItem('cs_trip_show_leads_v1', showLeads ? '1' : '0') } catch { /* ignore */ }
+  }, [showLeads])
+  useEffect(() => {
+    let cancelled = false
+    try { localStorage.setItem('cs_trip_leads_state_v1', leadState) } catch { /* ignore */ }
+    setLeadError('')
+    void loadStateLeads(leadState).then((d) => { if (!cancelled) setLeadData(d) })
+    return () => { cancelled = true }
+  }, [leadState])
+  useEffect(() => () => leadAbortRef.current?.abort(), [])
+
+  const pointByContact = useMemo(() => new Map(pins.map((p) => [p.contactId, p.point])), [pins])
+  // Match against every card (not just this scanner filter) — a store SG
+  // already scanned isn't "left to visit" for AG either.
+  const coverIndex = useMemo(
+    () => buildCoverIndex(allContacts, pointByContact, leadUser.links),
+    [allContacts, pointByContact, leadUser.links],
+  )
+  const leadStats = useMemo<LeadStats | null>(() => {
+    if (!leadData) return null
+    let covered = 0
+    let closed = 0
+    let dismissed = 0
+    const left: StoreLead[] = []
+    for (const l of leadData.leads) {
+      if (coverIndex.match(l)) { covered++; continue }
+      if (leadUser.dismissed[l.id]) { dismissed++; continue }
+      if (l.closed === 'permanent') { closed++; continue }
+      left.push(l)
+    }
+    return { total: leadData.leads.length, covered, closed, dismissed, left }
+  }, [leadData, coverIndex, leadUser.dismissed])
+  const leadsLeft = leadStats?.left
+  // A store that just got its card drops off the map, so close its sheet.
+  useEffect(() => {
+    if (selectedLead && leadsLeft && !leadsLeft.some((l) => l.id === selectedLead.id)) setSelectedLead(null)
+  }, [leadsLeft, selectedLead])
+
+  /** Stores to visit whose name / town matches the search. */
+  const leadHits = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (q.length < 2 || !leadsLeft?.length) return []
+    return leadsLeft
+      .filter((l) => l.name.toLowerCase().includes(q) || l.city.toLowerCase().startsWith(q))
+      .slice(0, 5)
+  }, [query, leadsLeft])
+
+  const runLeadFetch = async (source: LeadSource) => {
+    if (source === 'google' && leadData?.google?.complete) {
+      const ok = window.confirm(`Search Google again for ${leadState}? That uses about ${leadData.google.calls} Google searches.`)
+      if (!ok) return
+    }
+    leadAbortRef.current?.abort()
+    const controller = new AbortController()
+    leadAbortRef.current = controller
+    setLeadError('')
+    setLeadBusy({ source })
+    try {
+      const next = source === 'google'
+        ? await fetchGoogleLeads(leadState, {
+            signal: controller.signal,
+            onProgress: (progress) => setLeadBusy({ source, progress }),
+          })
+        : await fetchOsmLeads(leadState, controller.signal)
+      setLeadData(next)
+      setShowLeads(true)
+      if (source === 'google' && !next.google?.complete && !controller.signal.aborted) {
+        setLeadError('Google search stopped before finishing — tap Search Google again to finish the state.')
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) setLeadError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (leadAbortRef.current === controller) setLeadBusy(null)
+    }
+  }
+
+  const leaveMapFor = () => {
+    setSelectedLead(null)
+    if (expanded) onToggleExpand()
+  }
+  const scanLead = (lead: StoreLead) => {
+    leaveMapFor()
+    setPendingLead(lead)
+    setActiveScreen('scan')
+  }
+  const addLeadWithoutCard = (lead: StoreLead) => {
+    const card = leadToContact(lead, lastScanner || 'AG')
+    // Linked now; ignored if the edit is cancelled (no card with that id).
+    linkLeadToContact(lead.id, card.id)
+    leaveMapFor()
+    setEditModal({ contact: card, isNew: true })
+  }
+
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
@@ -419,6 +558,10 @@ export function TripMapPanel({
     onZoom()
     map.on('moveend', clearInteract)
 
+    // Store-to-visit pins live in their own pane under the card pins.
+    map.createPane('csLeads').style.zIndex = '390'
+    leadRendererRef.current = L.canvas({ pane: 'csLeads' })
+    leadLayerRef.current = L.layerGroup().addTo(map)
     layerRef.current = L.layerGroup().addTo(map)
     routeLayerRef.current = L.layerGroup().addTo(map)
     boundaryLayerRef.current = L.layerGroup().addTo(map)
@@ -442,6 +585,8 @@ export function TripMapPanel({
       map.remove()
       mapRef.current = null
       layerRef.current = null
+      leadLayerRef.current = null
+      leadRendererRef.current = null
       routeLayerRef.current = null
       boundaryLayerRef.current = null
       homeLayerRef.current = null
@@ -583,6 +728,34 @@ export function TripMapPanel({
       fittedRef.current = true
     }
   }, [visible, highlightIds, routeMarks, selectedStopIds, dayColorByContact, contactById, filter, liveChips, focusId, zoom])
+
+  // Grey pins: stores in the chosen state that aren't in your cards yet.
+  useEffect(() => {
+    const layer = leadLayerRef.current
+    if (!layer) return
+    layer.clearLayers()
+    if (!showLeads || !leadsLeft?.length) return
+    const grow = zoom >= 15 ? 3 : zoom >= 12 ? 2 : zoom >= 9 ? 1 : 0
+    for (const lead of leadsLeft) {
+      const isFocus = selectedLead?.id === lead.id
+      const marker = L.circleMarker([lead.lat, lead.lng], {
+        renderer: leadRendererRef.current ?? undefined,
+        radius: (isFocus ? 9 : 5.5) + grow,
+        color: '#fff',
+        weight: 1.5,
+        fillColor: LEAD_COLOR,
+        fillOpacity: lead.closed ? 0.5 : 0.95,
+        className: 'cs-map-pin',
+      })
+      marker.bindTooltip(`To visit · ${lead.name}`, { direction: 'top', opacity: 0.95 })
+      marker.on('click', () => {
+        setSelected(null)
+        setPlaceFocus(null)
+        setSelectedLead((prev) => (prev?.id === lead.id ? null : lead))
+      })
+      marker.addTo(layer)
+    }
+  }, [showLeads, leadsLeft, zoom, selectedLead])
 
   // Big pulsing pin + name on the focused spot, above everything else.
   useEffect(() => {
@@ -1081,6 +1254,27 @@ export function TripMapPanel({
           compact={compact}
           onClick={() => onFilterChange(filter === 'prospect' ? 'all' : 'prospect')}
         />
+        <FilterChip
+          active={showLeads}
+          label={leadStats
+            ? (compact ? `To visit ${leadStats.left.length}` : `Stores to visit · ${leadState} (${leadStats.left.length})`)
+            : (compact ? 'To visit' : 'Stores to visit')}
+          title="Every jewelry store in a state that isn't in your cards yet"
+          color={LEAD_COLOR}
+          compact={compact}
+          onClick={() => {
+            if (!showLeads) {
+              setShowLeads(true)
+              setLeadsOpen(true)
+            } else if (!leadsOpen) {
+              setLeadsOpen(true)
+            } else {
+              setShowLeads(false)
+              setLeadsOpen(false)
+              setSelectedLead(null)
+            }
+          }}
+        />
         {(liveChips.length > 0 || allStatuses.length > 0) && (
           <span
             aria-hidden
@@ -1206,6 +1400,27 @@ export function TripMapPanel({
             )
           })}
         </div>
+      )}
+
+      {leadsOpen && (
+        <StoreLeadsPanel
+          state={leadState}
+          onStateChange={(code) => { setSelectedLead(null); setLeadState(code) }}
+          data={leadData}
+          stats={leadStats}
+          busy={leadBusy}
+          error={leadError}
+          hasKey={hasMapsKey}
+          compact={compact}
+          onGoogle={() => void runLeadFetch('google')}
+          onOsm={() => void runLeadFetch('osm')}
+          onStop={() => leadAbortRef.current?.abort()}
+          onDownload={() => leadStats && downloadLeadsCsv(leadStats.left, leadState)}
+          onUnhide={() => {
+            for (const l of leadData?.leads ?? []) if (leadUser.dismissed[l.id]) undismissLead(l.id)
+          }}
+          onClose={() => setLeadsOpen(false)}
+        />
       )}
 
       <div style={{
@@ -1342,6 +1557,31 @@ export function TripMapPanel({
                   </button>
                 )
               })}
+              {leadHits.map((lead) => (
+                <button
+                  key={lead.id}
+                  type="button"
+                  onClick={() => {
+                    setShowLeads(true)
+                    setSelected(null)
+                    setPlaceFocus(null)
+                    setSelectedLead(lead)
+                    mapRef.current?.flyTo([lead.lat, lead.lng], 16, { duration: 0.6 })
+                    setQuery('')
+                  }}
+                  style={{
+                    display: 'block', width: '100%', textAlign: 'left',
+                    padding: '9px 11px', border: 'none', borderBottom: '1px solid var(--border2)',
+                    background: 'transparent', cursor: 'pointer', color: 'var(--text)',
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, fontWeight: 750 }}>{lead.name}</div>
+                  <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>
+                    <span style={{ color: LEAD_COLOR, fontWeight: 750 }}>Store to visit</span>
+                    {lead.city ? ` · ${lead.city}` : ''}
+                  </div>
+                </button>
+              ))}
               <button
                 type="button"
                 disabled={Boolean(searchBusy)}
@@ -1358,7 +1598,7 @@ export function TripMapPanel({
                   : <MapPin className="size-3.5" aria-hidden />}
                 Go to “{query.trim()}” on the map
               </button>
-              {(searchNote || searchHits.length === 0) && (
+              {(searchNote || (searchHits.length === 0 && leadHits.length === 0)) && (
                 <div style={{ padding: '0 11px 9px', fontSize: 11, color: 'var(--text3)', lineHeight: 1.4 }}>
                   {searchNote || 'No saved shop matches — you can still jump to the town.'}
                 </div>
@@ -1442,6 +1682,20 @@ export function TripMapPanel({
           }}>
             {error}
           </div>
+        )}
+
+        {selectedLead && !selected && (
+          <LeadSheet
+            lead={selectedLead}
+            onScan={() => scanLead(selectedLead)}
+            onAdd={() => addLeadWithoutCard(selectedLead)}
+            onDismiss={() => {
+              dismissLead(selectedLead.id)
+              setSelectedLead(null)
+              showToast(`${selectedLead.name} hidden — “show again” in Stores to visit brings it back`)
+            }}
+            onClose={() => setSelectedLead(null)}
+          />
         )}
 
         {selected && (

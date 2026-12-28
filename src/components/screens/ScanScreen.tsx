@@ -37,6 +37,7 @@ import { demoScannedContact, IS_DEMO_MODE } from '../../lib/demo'
 import { STORE_MAX_WIDTH, STORE_QUALITY, THUMB_MAX_WIDTH, THUMB_QUALITY } from '../../lib/imageSizing'
 import type { Contact } from '../../types/contact'
 import { DEFAULT_SCANNER, normalizeProfile, useScannerProfiles } from '../../lib/scannerProfiles'
+import { fillCardFromLead, linkLeadToContact } from '../../lib/storeLeads'
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024
 const MAX_PDF_BYTES = 6 * 1024 * 1024
@@ -144,11 +145,23 @@ export function ScanScreen() {
   /** Front scan waiting on "who's scanning?" — holds the source to open after the pick. */
   const [askScanner, setAskScanner] = useState<'camera' | 'files' | null>(null)
   const scannerRef = useRef<string>(lastScanner || DEFAULT_SCANNER)
+  /** Store picked on the Trips map ("Visited — scan card"). */
+  const pendingLead = useStore((s) => s.pendingLead)
+  const setPendingLead = useStore((s) => s.setPendingLead)
+  /** The cards being previewed came from a Trips store — go back there after saving. */
+  const fromLeadRef = useRef(false)
   const liveContacts = () => useStore.getState().contacts
 
   const geminiKeys = [apiKey, apiKey2, apiKey3, ...ENV_GEMINI_KEYS]
     .map((key) => key?.trim())
     .filter((key, index, allKeys): key is string => Boolean(key) && allKeys.indexOf(key) === index)
+
+  // Arriving from a store on the map: ask who's scanning straight away (that
+  // tap then opens the camera, keeping the iOS user gesture).
+  useEffect(() => {
+    if (pendingLead && !isScanning && !previewCards.length) setAskScanner('camera')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingLead?.id])
 
   useEffect(() => {
     if (triggerBackScan) {
@@ -388,6 +401,11 @@ export function ScanScreen() {
         })
       })
 
+      // Scanned at a store picked on the Trips map: Google fills the blanks
+      // (address, phone, website) and the store is linked to this card.
+      const lead = useStore.getState().pendingLead
+      if (lead && newCards[0]) newCards[0] = fillCardFromLead(newCards[0], lead)
+
       const {
         unique: uniqueCards,
         localDuplicates,
@@ -396,6 +414,13 @@ export function ScanScreen() {
         newCards,
         liveContacts()
       )
+
+      if (lead) {
+        const linkId = uniqueCards[0]?.id ?? localDuplicates[0]?.id ?? restoredFromCloud[0]?.id
+        if (linkId) linkLeadToContact(lead.id, linkId)
+        fromLeadRef.current = uniqueCards.length > 0
+        setPendingLead(null)
+      }
 
       setIsScanning(false)
 
@@ -506,7 +531,8 @@ export function ScanScreen() {
       // anything that didn't make it up once the cloud is reachable again.
       addContacts(enriched)
       setPreviewCards([])
-      setActiveScreen('contacts')
+      setActiveScreen(fromLeadRef.current ? 'trips' : 'contacts')
+      fromLeadRef.current = false
 
       if (saved.failed > 0) {
         showToast(`${enriched.length} contact(s) saved on this device — ${saved.failed} didn't back up to Supabase yet (will retry, or use "Force backup to Supabase" in Settings)`)
@@ -522,7 +548,10 @@ export function ScanScreen() {
     }
   }
 
-  const cancelPreview = () => setPreviewCards([])
+  const cancelPreview = () => {
+    fromLeadRef.current = false
+    setPreviewCards([])
+  }
 
   if (isScanning) {
     return createPortal(
@@ -709,6 +738,25 @@ export function ScanScreen() {
           </div>
         </div>,
         document.body,
+      )}
+
+      {pendingLead && (
+        <div className="relative z-10 mb-3 flex w-full max-w-[460px] items-start gap-3 rounded-2xl border border-[var(--accent)] bg-bg2 px-4 py-3 text-tx1">
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-extrabold">Card for {pendingLead.name}</div>
+            <div className="mt-0.5 text-[12.5px] leading-snug text-tx3">
+              {[pendingLead.address, pendingLead.city].filter(Boolean).join(', ') || 'From Trips → Stores to visit'}
+              {' · '}Google details fill in anything the card leaves out.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="shrink-0 rounded-lg px-2 py-1 text-[13px] font-bold text-tx3"
+            onClick={() => setPendingLead(null)}
+          >
+            Cancel
+          </button>
+        </div>
       )}
 
       <Card className="relative z-10 w-full max-w-[460px] border border-b2 bg-bg2 text-tx1 shadow-[0_10px_30px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_32px_rgba(0,0,0,0.45)] ring-0">

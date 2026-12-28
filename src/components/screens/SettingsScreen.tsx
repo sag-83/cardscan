@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ScannerProfilesPanel } from '../ScannerProfilesPanel'
+import { MapsKeyPanel } from '../MapsKeyPanel'
 import {
   Bell,
   Camera,
@@ -625,6 +626,12 @@ export function SettingsScreen() {
             Separate Google Sheet for invoice ledger. Every PDF you generate is logged here automatically.
           </div>
         </div>
+      </SettingsGroup>
+
+      {/* Google Maps key — Trips → Stores to visit */}
+      <SectionTitle>Google Maps</SectionTitle>
+      <SettingsGroup>
+        <MapsKeyPanel />
       </SettingsGroup>
 
       {/* Who scans cards */}

@@ -104,3 +104,8 @@ export function isStateOutOfRange(state: string, origin: GeoPoint, radiusMiles: 
   if (distance === null) return false
   return distance > radiusMiles
 }
+
+/** The state's rough box (unpadded), or null for an unknown state. */
+export function getStateBounds(state: string): Bounds | null {
+  return STATE_BOUNDS[normalizeStateValue(state)] ?? null
+}

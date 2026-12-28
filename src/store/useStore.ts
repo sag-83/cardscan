@@ -7,6 +7,7 @@ import type { ChargeInvoice, ChargePayment } from '../types/chargeAccount'
 import type { TripItinerary, TripLog } from '../types/trip'
 import { EMPTY_STATUS_LIST, type CustomStatusList } from '../types/status'
 import { mergeTripLogs } from '../lib/tripHistory'
+import type { StoreLead } from '../lib/storeLeads'
 import { dedupeContacts, normalizeContact, sortContactsAlphabetically } from '../lib/utils'
 import { IS_DEMO_MODE } from '../lib/demo'
 import { writeCallLogBackup } from '../lib/callLogBackup'
@@ -97,6 +98,14 @@ interface AppState {
 
   invoiceSheetsWebhook: string
   setInvoiceSheetsWebhook: (url: string) => void
+
+  /** Browser key for Google Maps / Places (Trips → stores to visit). */
+  mapsApiKey: string
+  setMapsApiKey: (key: string) => void
+
+  /** Shop from "Stores to visit" whose card is being scanned / added right now. */
+  pendingLead: StoreLead | null
+  setPendingLead: (lead: StoreLead | null) => void
 
   theme: 'light' | 'dark'
   setTheme: (theme: 'light' | 'dark') => void
@@ -303,6 +312,11 @@ export const useStore = create<AppState>()(
       sheetsWebhook: (import.meta.env.VITE_SHEETS_WEBHOOK as string) ?? '',
       setSheetsWebhook: (sheetsWebhook) => set({ sheetsWebhook }),
 
+      mapsApiKey: '',
+      setMapsApiKey: (mapsApiKey) => set({ mapsApiKey }),
+      pendingLead: null,
+      setPendingLead: (pendingLead) => set({ pendingLead }),
+
       invoiceSheetsWebhook: (import.meta.env.VITE_INVOICE_SHEETS_WEBHOOK as string) ?? '',
       setInvoiceSheetsWebhook: (invoiceSheetsWebhook) => set({ invoiceSheetsWebhook }),
 
@@ -399,6 +413,7 @@ export const useStore = create<AppState>()(
         sbKey: s.sbKey,
         sheetsWebhook: s.sheetsWebhook,
         invoiceSheetsWebhook: s.invoiceSheetsWebhook,
+        mapsApiKey: s.mapsApiKey,
         theme: s.theme,
       }),
     }

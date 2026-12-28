@@ -31,7 +31,7 @@ type StateFeature = GeoJSON.Feature<GeoJSON.MultiPolygon | GeoJSON.Polygon, {
 let statesCache: GeoJSON.FeatureCollection | null = null
 let statesPromise: Promise<GeoJSON.FeatureCollection | null> | null = null
 
-const CODE_TO_NAME: Record<string, string> = {
+export const CODE_TO_NAME: Record<string, string> = {
   AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California',
   CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', FL: 'Florida', GA: 'Georgia',
   HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa',

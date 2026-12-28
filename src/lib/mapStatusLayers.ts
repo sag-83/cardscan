@@ -7,9 +7,11 @@
 import { useEffect, useState } from 'react'
 import type { Contact } from '../types/contact'
 
-export const CUSTOMER_COLOR = '#34c759'
-export const PROSPECT_COLOR = '#ff9500'
-export const GOODS_COLOR = '#00b8d9'
+// Deep, saturated shades — the light iOS greens/oranges washed out on the
+// beige street map.
+export const CUSTOMER_COLOR = '#12a150'
+export const PROSPECT_COLOR = '#f06a00'
+export const GOODS_COLOR = '#0091c2'
 
 /** Colors for added status chips — none clash with green / orange / teal above. */
 const LAYER_PALETTE = [

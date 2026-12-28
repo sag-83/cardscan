@@ -14,8 +14,7 @@ import {
 
 type Filter = 'all' | 'customer' | 'prospect'
 
-const CUSTOMER_COLOR = '#34c759'
-const PROSPECT_COLOR = '#ff9500'
+import { CUSTOMER_COLOR, PROSPECT_COLOR } from '../lib/mapStatusLayers'
 
 interface Props {
   contacts: Contact[]
@@ -141,11 +140,12 @@ export function CustomerMapModal({ contacts, onClose, onOpenContact }: Props) {
     const bounds = L.latLngBounds([])
     for (const pin of visible) {
       const marker = L.circleMarker([pin.point.lat, pin.point.lng], {
-        radius: pin.kind === 'customer' ? 9 : 7,
+        radius: pin.kind === 'customer' ? 9 : 8,
         color: '#fff',
-        weight: 1.5,
+        weight: 2,
         fillColor: pin.kind === 'customer' ? CUSTOMER_COLOR : PROSPECT_COLOR,
-        fillOpacity: pin.approximate ? 0.7 : 0.95,
+        fillOpacity: 1,
+        className: 'cs-map-pin',
       })
       marker.bindTooltip(pin.label, { direction: 'top', opacity: 0.95 })
       marker.on('click', () => {

@@ -167,6 +167,8 @@ export function TripMapPanel({
   const meLayerRef = useRef<L.LayerGroup | null>(null)
   const baseLayersRef = useRef<L.TileLayer[]>([])
   const [baseKind, setBaseKind] = useState<BaseMapKind>(loadBaseMapKind)
+  /** Current zoom — pins grow as you zoom in so they stay easy to spot. */
+  const [zoom, setZoom] = useState(5)
   const baseKindRef = useRef(baseKind)
   const meMarkerRef = useRef<L.Marker | null>(null)
   const meCircleRef = useRef<L.Circle | null>(null)
@@ -412,6 +414,9 @@ export function TripMapPanel({
     map.on('movestart', markInteract)
     map.on('dragstart', markInteract)
     map.on('zoomend', clearInteract)
+    const onZoom = () => setZoom(map.getZoom())
+    map.on('zoomend', onZoom)
+    onZoom()
     map.on('moveend', clearInteract)
 
     layerRef.current = L.layerGroup().addTo(map)
@@ -432,6 +437,7 @@ export function TripMapPanel({
       map.off('movestart', markInteract)
       map.off('dragstart', markInteract)
       map.off('zoomend', clearInteract)
+      map.off('zoomend', onZoom)
       map.off('moveend', clearInteract)
       map.remove()
       mapRef.current = null
@@ -514,13 +520,19 @@ export function TripMapPanel({
       // searched for can't get lost in a cluster.
       const isFocus = focusId === pin.contactId
       const dimmed = Boolean(focusId) && !isFocus && !isStart && !isEnd && !isVia
+      const special = isStart || isEnd || isVia || dayMeta || highlighted
+      // Solid pins with a white ring and a dark edge + shadow (cs-map-pin) so
+      // they stand out on both street and satellite maps, at every zoom.
+      const grow = zoom >= 15 ? 4 : zoom >= 12 ? 2 : zoom >= 9 ? 1 : 0
       const marker = L.circleMarker([pin.point.lat, pin.point.lng], {
-        radius: isFocus ? 11 : isStart || isEnd || isVia || dayMeta || highlighted ? 10 : pin.kind === 'customer' ? 8 : 7,
+        radius: (isFocus ? 11 : special ? 10 : pin.kind === 'customer' ? 8 : 7) + grow,
         color: isFocus ? '#ff3b30' : ring,
-        weight: isFocus ? 3 : isStart || isEnd || isVia || dayMeta || highlighted ? 2.5 : 1.5,
-        opacity: dimmed ? 0.35 : 1,
+        weight: isFocus ? 3 : special ? 3 : 2,
+        opacity: dimmed ? 0.7 : 1,
         fillColor: fill,
-        fillOpacity: dimmed ? 0.25 : pin.approximate ? 0.7 : 0.95,
+        // Fading the others while one card is focused stays clearly visible.
+        fillOpacity: dimmed ? 0.55 : 1,
+        className: 'cs-map-pin',
       })
       const tip = isStart
         ? `START · ${pin.label}`
@@ -570,7 +582,7 @@ export function TripMapPanel({
       map.fitBounds(bounds.pad(0.12), { maxZoom: 11, animate: false })
       fittedRef.current = true
     }
-  }, [visible, highlightIds, routeMarks, selectedStopIds, dayColorByContact, contactById, filter, liveChips, focusId])
+  }, [visible, highlightIds, routeMarks, selectedStopIds, dayColorByContact, contactById, filter, liveChips, focusId, zoom])
 
   // Big pulsing pin + name on the focused spot, above everything else.
   useEffect(() => {

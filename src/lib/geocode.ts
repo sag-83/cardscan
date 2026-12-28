@@ -40,7 +40,7 @@ const addressMisses = new Set<string>()
 // Me sorting and the trip planner, say) can't accidentally burst past that and
 // get the whole app rate-limited.
 
-const MIN_REQUEST_GAP_MS = 350
+const MIN_REQUEST_GAP_MS = 1_000
 let lastRequestAt = 0
 let requestQueue: Promise<unknown> = Promise.resolve()
 
@@ -135,6 +135,93 @@ function rowToHit(row: NominatimRow | undefined): NominatimHit | null {
 async function nominatimLookup(params: Record<string, string>): Promise<NominatimHit | null> {
   const rows = await nominatimRequest({ limit: '1', ...params })
   return rowToHit(rows[0])
+}
+
+// ─── Building-exact lookups ─────────────────────────────────────────────────
+// The Census geocoder only interpolates along the street centre line, which
+// puts Manhattan addresses 50–160 m off (a block or more). OpenStreetMap maps
+// most US buildings with their address, so when it returns a *building* with
+// the same house number we get the actual rooftop. A street-only result is
+// rejected here, and callers fall back to the Census.
+
+const BUILDING_CACHE_KEY = 'cs_geo_building_v1'
+const BUILDING_MISS_KEY = 'cs_geo_building_miss_v1'
+const BUILDING_MISS_RETRY_MS = 30 * 24 * 60 * 60 * 1000
+const buildingCache = loadCache(BUILDING_CACHE_KEY)
+const buildingMisses: Map<string, number> = (() => {
+  try {
+    return new Map(JSON.parse(localStorage.getItem(BUILDING_MISS_KEY) || '[]') as [string, number][])
+  } catch {
+    return new Map()
+  }
+})()
+function saveBuildingMisses() {
+  try { localStorage.setItem(BUILDING_MISS_KEY, JSON.stringify([...buildingMisses.entries()])) } catch {}
+}
+
+/** Leading house number of a street line ("580", "12B", "350-352" → "350"). */
+function leadingHouseNumber(text: string): string {
+  const m = text.trim().match(/^(\d+[a-z]?)(?:\s*-\s*\d+[a-z]?)?\b/i)
+  return m ? m[1].toUpperCase() : ''
+}
+
+/** OSM house numbers can be "350", "350;352" or "350-354". */
+function houseNumberMatches(osm: string | undefined, want: string): boolean {
+  if (!osm || !want) return false
+  const wantNum = parseInt(want, 10)
+  for (const raw of osm.split(/[;,]/)) {
+    const part = raw.trim().toUpperCase()
+    if (part === want) return true
+    const range = part.match(/^(\d+)\s*-\s*(\d+)$/)
+    if (range && wantNum >= +range[1] && wantNum <= +range[2]) return true
+  }
+  return false
+}
+
+/** True if the cache already says OSM has no building for this address. */
+export function buildingLookupKnownMiss(text: string): boolean {
+  const at = buildingMisses.get(addressKey(addressWithoutUnit(text), '', '', ''))
+  return Boolean(at && Date.now() - at < BUILDING_MISS_RETRY_MS)
+}
+
+/**
+ * Rooftop point for a full street address, or null when OpenStreetMap has no
+ * building with that house number (or the ZIP disagrees).
+ */
+export async function geocodeBuilding(
+  text: string,
+  opts: { zip?: string; signal?: AbortSignal } = {},
+): Promise<GeoPoint | null> {
+  const query = addressWithoutUnit(text.trim())
+  const houseNumber = leadingHouseNumber(query)
+  if (!query || !houseNumber) return null
+  const key = addressKey(query, '', '', '')
+  const cached = buildingCache.get(key)
+  if (cached) return { lat: cached.lat, lng: cached.lng }
+  if (buildingLookupKnownMiss(query)) return null
+
+  const rows = await nominatimRequest(
+    { q: query, countrycodes: 'us', addressdetails: '1', limit: '5' },
+    opts.signal,
+  )
+  if (opts.signal?.aborted) return null
+  const zip = (opts.zip || query.match(/\b(\d{5})(?:-\d{4})?\b(?!.*\d{5})/)?.[1] || '').slice(0, 5)
+  const row = rows.find((r) =>
+    (r.place_rank ?? 0) >= 28
+    && houseNumberMatches(r.address?.house_number, houseNumber)
+    && (!zip || !r.address?.postcode || r.address.postcode.slice(0, 5) === zip))
+  const hit = rowToHit(row)
+  if (!hit) {
+    // Only remember a miss for a real answer, not a network failure.
+    if (rows.length) {
+      buildingMisses.set(key, Date.now())
+      saveBuildingMisses()
+    }
+    return null
+  }
+  buildingCache.set(key, { ...hit.point, exact: true })
+  saveCache(BUILDING_CACHE_KEY, buildingCache)
+  return hit.point
 }
 
 // ─── City-level lookups (used by Near Me sorting) ───────────────────────────

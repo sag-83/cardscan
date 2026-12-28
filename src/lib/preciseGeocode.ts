@@ -1,16 +1,19 @@
 /**
- * Most accurate free lookup for one typed address: the U.S. Census geocoder
- * (street-level, via /api/geocode-batch), falling back to the general place
- * search when it has no match (non-US, a business name, a town only…).
+ * Most accurate free lookup for one typed address:
+ *  1. OpenStreetMap building with the same house number (the actual rooftop),
+ *  2. the U.S. Census geocoder (street centre line, via /api/geocode-batch),
+ *  3. the general place search (non-US, a business name, a town only…).
  */
 
-import { geocodePlace, type GeoPoint } from './geocode'
+import { geocodeBuilding, geocodePlace, type GeoPoint } from './geocode'
 
-export type PreciseSource = 'census' | 'search'
+export type PreciseSource = 'building' | 'census' | 'search'
 
 export async function geocodeAddressPrecise(text: string): Promise<{ point: GeoPoint; source: PreciseSource } | null> {
   const query = text.trim()
   if (!query) return null
+  const building = await geocodeBuilding(query).catch(() => null)
+  if (building) return { point: building, source: 'building' }
   try {
     const res = await fetch('/api/geocode-batch', {
       method: 'POST',

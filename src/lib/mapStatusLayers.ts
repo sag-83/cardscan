@@ -62,7 +62,14 @@ export function useMapStatusChips(): {
   }
 }
 
-/** 'all' | 'customer' | 'prospect' | 'goods' | `status:<id>` */
+/**
+ * 'all' | 'customer' | 'goods' | 'prospect' | `status:<id>`
+ * customer / goods / prospect never overlap, so they add up to All:
+ *   customer = Current Customer on
+ *   goods    = Showed Goods on, not a customer yet
+ *   prospect = neither (not shown goods yet)
+ * Added statuses are tags and can overlap anything.
+ */
 export type TripMapFilter = string
 
 export function statusFilter(id: string): TripMapFilter {
@@ -72,8 +79,8 @@ export function statusFilter(id: string): TripMapFilter {
 export function contactMatchesMapFilter(c: Contact, filter: TripMapFilter): boolean {
   if (filter === 'all') return true
   if (filter === 'customer') return Boolean(c.is_customer)
-  if (filter === 'prospect') return !c.is_customer
-  if (filter === 'goods') return Boolean(c.visited)
+  if (filter === 'prospect') return !c.is_customer && !c.visited
+  if (filter === 'goods') return !c.is_customer && Boolean(c.visited)
   if (filter.startsWith('status:')) return (c.custom_statuses ?? []).includes(filter.slice(7))
   return true
 }
@@ -95,6 +102,6 @@ export function mapPinColor(c: Contact | undefined, filter: TripMapFilter, chips
     if (chip) return chip.color
   }
   if (c.is_customer) return CUSTOMER_COLOR
-  if (filter === 'all' && c.visited) return GOODS_COLOR
+  if (c.visited) return GOODS_COLOR
   return PROSPECT_COLOR
 }

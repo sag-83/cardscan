@@ -140,7 +140,8 @@ interface SavedPlace {
   label: string
   point?: GeoPoint
   /** census = street-level lookup · manual = dragged on the map · search = rough */
-  source?: 'census' | 'manual' | 'search'
+  /** building = OSM rooftop · census = street centre line · manual = dragged by hand */
+  source?: 'building' | 'census' | 'manual' | 'search'
 }
 
 const DEFAULT_HOME: SavedPlace = { label: '61 Hackensack St, East Rutherford, NJ 07073' }
@@ -294,17 +295,21 @@ export function TripScreen() {
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)) } catch {}
   }, [settings])
 
-  // Home was placed by a rough search (or never) — look it up street-level
-  // once. Never overrides a spot the user dragged by hand.
+  // Home was placed by a rougher lookup (search, or the Census street line)
+  // — upgrade it to the building's rooftop once. Never overrides a spot the
+  // user dragged by hand.
   useEffect(() => {
     const label = home.label.trim()
-    if (!label || editingHome || home.source === 'census' || home.source === 'manual') return
+    if (!label || editingHome || home.source === 'building' || home.source === 'manual') return
     let cancelled = false
     void geocodeAddressPrecise(label).then((hit) => {
-      if (cancelled || !hit || hit.source !== 'census') return
+      if (cancelled || !hit) return
+      const rank = { search: 0, census: 1, building: 2 } as const
+      const current = home.source === 'census' ? 1 : 0
+      if (rank[hit.source] <= current) return
       setSettings((s) => (
         s.home.label.trim() === label && s.home.source !== 'manual'
-          ? { ...s, home: { ...s.home, point: hit.point, source: 'census' } }
+          ? { ...s, home: { ...s.home, point: hit.point, source: hit.source } }
           : s
       ))
     })

@@ -116,7 +116,7 @@ interface Props {
   /** Saved home — always shown as a home icon on the map. */
   homePlace?: { label: string; point?: { lat: number; lng: number } | null }
   /** Persist home coords back into trip settings ('manual' = dragged on the map). */
-  onHomeResolved?: (point: { lat: number; lng: number }, source?: 'census' | 'manual' | 'search') => void
+  onHomeResolved?: (point: { lat: number; lng: number }, source?: 'building' | 'census' | 'manual' | 'search') => void
   /** Open the Home address editor in Trip setup. */
   onEditHome?: () => void
 }
@@ -159,6 +159,8 @@ export function TripMapPanel({
   const mapEl = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const layerRef = useRef<L.LayerGroup | null>(null)
+  /** Top-most layer: the big marker on whatever was just searched / tapped. */
+  const focusLayerRef = useRef<L.LayerGroup | null>(null)
   const routeLayerRef = useRef<L.LayerGroup | null>(null)
   const boundaryLayerRef = useRef<L.LayerGroup | null>(null)
   const homeLayerRef = useRef<L.LayerGroup | null>(null)
@@ -229,6 +231,15 @@ export function TripMapPanel({
   const [refining, setRefining] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null)
   const [selected, setSelected] = useState<CustomerMapPin | null>(null)
+  /** A searched town / address with no card of its own ("Go to …"). */
+  const [placeFocus, setPlaceFocus] = useState<{ point: { lat: number; lng: number }; label: string } | null>(null)
+  /** What the map is pointing at: the selected card, else a searched place. */
+  const focusTarget = useMemo(
+    () => (selected
+      ? { point: selected.point, label: selected.label, contactId: selected.contactId }
+      : placeFocus ? { ...placeFocus, contactId: undefined as string | undefined } : null),
+    [selected, placeFocus],
+  )
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const detailContactId = useStore((s) => s.detailContactId)
@@ -313,7 +324,9 @@ export function TripMapPanel({
     }
     let exact = 0
     for (const p of pins) if (!p.approximate) exact++
-    return { customer, prospect, goods, goodsCustomers, goodsProspects: goods - goodsCustomers, byStatus, all: contacts.length, exact, placed: pins.length }
+    // Three groups that never overlap: customer + shownGoods + notShown = all.
+    const shownGoods = goods - goodsCustomers
+    return { customer, shownGoods, notShown: prospect - shownGoods, byStatus, all: contacts.length, exact, placed: pins.length }
   }, [contacts, pins])
 
   /** Cards that have no pin yet (no usable address, or it couldn't be found). */
@@ -406,6 +419,7 @@ export function TripMapPanel({
     boundaryLayerRef.current = L.layerGroup().addTo(map)
     homeLayerRef.current = L.layerGroup().addTo(map)
     meLayerRef.current = L.layerGroup().addTo(map)
+    focusLayerRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
 
     zoomCtrlRef.current = L.control.zoom({ position: 'bottomright' })
@@ -426,6 +440,7 @@ export function TripMapPanel({
       boundaryLayerRef.current = null
       homeLayerRef.current = null
       meLayerRef.current = null
+      focusLayerRef.current = null
       meMarkerRef.current = null
       meCircleRef.current = null
       zoomCtrlRef.current = null
@@ -448,6 +463,8 @@ export function TripMapPanel({
     const t = window.setTimeout(() => map.invalidateSize({ pan: false }), 180)
     return () => window.clearTimeout(t)
   }, [expanded, fill, active, compact, detailContactId])
+
+  const focusId = focusTarget?.contactId
 
   const dayColorByContact = useMemo(() => {
     const map = new Map<string, { dayIndex: number; color: string; label: string }>()
@@ -493,12 +510,17 @@ export function TripMapPanel({
       const fill = dayMeta
         ? dayMeta.color
         : mapPinColor(contactById.get(pin.contactId), filter, liveChips)
+      // While one card is focused, every other pin fades back so the one you
+      // searched for can't get lost in a cluster.
+      const isFocus = focusId === pin.contactId
+      const dimmed = Boolean(focusId) && !isFocus && !isStart && !isEnd && !isVia
       const marker = L.circleMarker([pin.point.lat, pin.point.lng], {
-        radius: isStart || isEnd || isVia || dayMeta || highlighted ? 10 : pin.kind === 'customer' ? 8 : 7,
-        color: ring,
-        weight: isStart || isEnd || isVia || dayMeta || highlighted ? 2.5 : 1.5,
+        radius: isFocus ? 11 : isStart || isEnd || isVia || dayMeta || highlighted ? 10 : pin.kind === 'customer' ? 8 : 7,
+        color: isFocus ? '#ff3b30' : ring,
+        weight: isFocus ? 3 : isStart || isEnd || isVia || dayMeta || highlighted ? 2.5 : 1.5,
+        opacity: dimmed ? 0.35 : 1,
         fillColor: fill,
-        fillOpacity: pin.approximate ? 0.7 : 0.95,
+        fillOpacity: dimmed ? 0.25 : pin.approximate ? 0.7 : 0.95,
       })
       const tip = isStart
         ? `START · ${pin.label}`
@@ -548,7 +570,36 @@ export function TripMapPanel({
       map.fitBounds(bounds.pad(0.12), { maxZoom: 11, animate: false })
       fittedRef.current = true
     }
-  }, [visible, highlightIds, routeMarks, selectedStopIds, dayColorByContact, contactById, filter, liveChips])
+  }, [visible, highlightIds, routeMarks, selectedStopIds, dayColorByContact, contactById, filter, liveChips, focusId])
+
+  // Big pulsing pin + name on the focused spot, above everything else.
+  useEffect(() => {
+    const layer = focusLayerRef.current
+    if (!layer) return
+    layer.clearLayers()
+    if (!focusTarget) return
+    ensureFocusPulseStyle()
+    const icon = L.divIcon({
+      className: '',
+      iconSize: [44, 56],
+      iconAnchor: [22, 50],
+      html: `
+        <div style="position:relative;width:44px;height:56px;pointer-events:none">
+          <span class="cs-focus-pulse" style="position:absolute;left:7px;top:35px;width:30px;height:30px;border-radius:50%;background:rgba(255,59,48,.35)"></span>
+          <svg width="44" height="50" viewBox="0 0 24 28" style="position:absolute;left:0;top:0;filter:drop-shadow(0 2px 4px rgba(0,0,0,.45))">
+            <path d="M12 1C6.5 1 2 5.3 2 10.7 2 18 12 27 12 27s10-9 10-16.3C22 5.3 17.5 1 12 1z" fill="#ff3b30" stroke="#fff" stroke-width="1.6"/>
+            <circle cx="12" cy="10.5" r="3.8" fill="#fff"/>
+          </svg>
+        </div>`,
+    })
+    const marker = L.marker([focusTarget.point.lat, focusTarget.point.lng], {
+      icon, interactive: false, keyboard: false, zIndexOffset: 2000,
+    })
+    marker.bindTooltip(focusTarget.label, {
+      permanent: true, direction: 'top', offset: [0, -52], opacity: 0.97, className: 'cs-focus-label',
+    })
+    marker.addTo(layer)
+  }, [focusTarget])
 
   // Draw colored day paths once pins exist (order follows itinerary stop list).
   useEffect(() => {
@@ -871,8 +922,9 @@ export function TripMapPanel({
     const existing = pinById.get(contact.id)
     if (existing) {
       if (!matchesFilter(existing.contactId)) onFilterChange('all')
+      setPlaceFocus(null)
       setSelected(existing)
-      mapRef.current?.flyTo([existing.point.lat, existing.point.lng], 14, { duration: 0.6 })
+      mapRef.current?.flyTo([existing.point.lat, existing.point.lng], 16, { duration: 0.6 })
       setQuery('')
       return
     }
@@ -885,8 +937,9 @@ export function TripMapPanel({
       }
       setPins((prev) => [...prev.filter((p) => p.contactId !== pin.contactId), pin])
       if (!matchesFilter(pin.contactId)) onFilterChange('all')
+      setPlaceFocus(null)
       setSelected(pin)
-      mapRef.current?.flyTo([pin.point.lat, pin.point.lng], 14, { duration: 0.6 })
+      mapRef.current?.flyTo([pin.point.lat, pin.point.lng], 16, { duration: 0.6 })
       setQuery('')
     } finally {
       setSearchBusy('')
@@ -899,12 +952,18 @@ export function TripMapPanel({
     if (q.length < 2) return
     setSearchBusy('__place__')
     try {
-      const point = await geocodePlace(q)
+      // A street address goes to the building itself; a town to its centre.
+      const isAddress = /^\s*\d+[a-z]?\s+\S/i.test(q)
+      const point = isAddress
+        ? (await geocodeAddressPrecise(q))?.point ?? null
+        : await geocodePlace(q)
       if (!point) {
         setSearchNote(`No place called “${q}” found. Try adding the state, e.g. “${q}, PA”.`)
         return
       }
-      mapRef.current?.flyTo([point.lat, point.lng], 12, { duration: 0.6 })
+      setSelected(null)
+      setPlaceFocus({ point, label: q })
+      mapRef.current?.flyTo([point.lat, point.lng], isAddress ? 17 : 12, { duration: 0.6 })
       setSearchNote('')
     } finally {
       setSearchBusy('')
@@ -989,27 +1048,39 @@ export function TripMapPanel({
         <FilterChip
           active={filter === 'customer'}
           label={compact ? `Cust ${counts.customer}` : `Customers (${counts.customer})`}
+          title="Current Customer is on"
           color={CUSTOMER_COLOR}
           compact={compact}
-          onClick={() => onFilterChange('customer')}
-        />
-        <FilterChip
-          active={filter === 'prospect'}
-          label={compact ? `Non ${counts.prospect}` : `Non-customers (${counts.prospect})`}
-          color={PROSPECT_COLOR}
-          compact={compact}
-          onClick={() => onFilterChange('prospect')}
+          onClick={() => onFilterChange(filter === 'customer' ? 'all' : 'customer')}
         />
         <FilterChip
           active={filter === 'goods'}
-          label={compact
-            ? `Goods ${counts.goods} (${counts.goodsCustomers}c · ${counts.goodsProspects}n)`
-            : `Goods shown ${counts.goods} (${counts.goodsCustomers} customers · ${counts.goodsProspects} non-customers)`}
-          title={`${counts.goods} cards have Showed Goods on: ${counts.goodsCustomers} are customers, ${counts.goodsProspects} are non-customers. They're already counted in Customers / Non-customers.`}
+          label={compact ? `Shown ${counts.shownGoods}` : `Goods shown, not customer (${counts.shownGoods})`}
+          title="Showed Goods is on, but not a customer yet"
           color={GOODS_COLOR}
           compact={compact}
           onClick={() => onFilterChange(filter === 'goods' ? 'all' : 'goods')}
         />
+        <FilterChip
+          active={filter === 'prospect'}
+          label={compact ? `Not shown ${counts.notShown}` : `Not shown goods yet (${counts.notShown})`}
+          title="Not a customer, and goods not shown yet"
+          color={PROSPECT_COLOR}
+          compact={compact}
+          onClick={() => onFilterChange(filter === 'prospect' ? 'all' : 'prospect')}
+        />
+        {(liveChips.length > 0 || allStatuses.length > 0) && (
+          <span
+            aria-hidden
+            title="Your statuses are tags — a card can have several, so these overlap"
+            style={{
+              flexShrink: 0, alignSelf: 'center', padding: '0 2px 0 6px', borderLeft: '1px solid var(--border)',
+              fontSize: 10.5, fontWeight: 700, color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: 0.3,
+            }}
+          >
+            Tags
+          </span>
+        )}
         {liveChips.map((ch) => {
           const st = allStatuses.find((x) => x.id === ch.id)!
           const value = statusFilter(ch.id)
@@ -1168,6 +1239,23 @@ export function TripMapPanel({
         <div style={{
           position: 'absolute', left: 8, right: 8, top: 8, zIndex: 550,
         }}>
+          {placeFocus && !selected && !query.trim() && (
+            <button
+              type="button"
+              onClick={() => setPlaceFocus(null)}
+              aria-label={`Clear marker for ${placeFocus.label}`}
+              style={{
+                position: 'absolute', top: compact ? 36 : 42, left: 0, maxWidth: '100%',
+                display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 10px',
+                borderRadius: 99, border: '1.5px solid #ff3b30', background: 'var(--bg2)',
+                color: 'var(--text)', fontSize: 12, fontWeight: 750, cursor: 'pointer',
+                boxShadow: '0 1px 4px rgba(0,0,0,.2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              }}
+            >
+              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#ff3b30', flexShrink: 0 }} />
+              Showing {placeFocus.label} <span style={{ color: 'var(--text3)' }}>×</span>
+            </button>
+          )}
           <div style={{ position: 'relative' }}>
             <Search
               className="size-3.5"
@@ -1510,4 +1598,17 @@ function actionBtn(primary: boolean): CSSProperties {
     fontSize: 12, fontWeight: 800,
     display: 'inline-flex', alignItems: 'center', gap: 5,
   }
+}
+
+/** Keyframes for the searched-spot pulse (Leaflet markers live outside React). */
+function ensureFocusPulseStyle() {
+  if (document.getElementById('cs-focus-pulse-style')) return
+  const style = document.createElement('style')
+  style.id = 'cs-focus-pulse-style'
+  style.textContent = `
+    @keyframes csFocusPulse { 0% { transform: scale(.6); opacity: .9 } 100% { transform: scale(2.6); opacity: 0 } }
+    .cs-focus-pulse { animation: csFocusPulse 1.6s ease-out infinite; transform-origin: center; }
+    .cs-focus-label { font-weight: 800; font-size: 12.5px; border-radius: 8px; padding: 4px 8px; }
+  `
+  document.head.appendChild(style)
 }

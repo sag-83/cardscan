@@ -10,6 +10,8 @@
 
 import type { Contact } from '../types/contact'
 import {
+  buildingLookupKnownMiss,
+  geocodeBuilding,
   geocodeCityCoords,
   geocodeContactLocation,
   geocodePostalCode,
@@ -36,7 +38,7 @@ export interface CustomerMapPin {
 const PIN_CACHE_KEY = 'cs_map_pin_coords_v2'
 
 /** Where a pin came from. Entries without one predate the Census pass (OSM). */
-type PinSource = 'census' | 'google' | 'biz' | 'osm'
+type PinSource = 'building' | 'census' | 'google' | 'biz' | 'osm'
 type PinCacheEntry = GeoPoint & { exact: boolean; savedAt: number; source?: PinSource }
 
 /** Pins we trust as final — legacy OSM "exact" pins get re-placed by the Census. */
@@ -261,6 +263,15 @@ async function refineStreetPin(
     return { point, exact: true }
   }
 
+  // The building itself (OSM rooftop with the same house number) beats any
+  // street-line estimate.
+  const building = await geocodeBuilding(query, { zip: c.zip, signal }).catch(() => null)
+  if (building) {
+    pinCache.set(key, { ...building, exact: true, savedAt: Date.now(), source: 'building' })
+    return { point: building, exact: true }
+  }
+  if (signal?.aborted) return null
+
   // Prefer Google when available — much more accurate for US street addresses.
   const googleHit = await googleGeocode(query, signal)
   if (googleHit) {
@@ -412,10 +423,41 @@ export async function resolveCustomerMapPins(
     if (refined % 5 === 0 || refined === toRefine.length) publish()
   }
 
+  // ── Phase 3: move street-line (Census) pins onto the building ──────────
+  // The Census only interpolates along the street, a block or more off in
+  // cities. Upgrade those pins to the OSM rooftop, gently (the shared queue
+  // keeps OSM at one request a second) and saved, so each address is only
+  // ever looked up once. Customers first.
+  const toUpgrade = pool
+    .filter((c) => {
+      const entry = pinCache.get(cacheKey(c))
+      return entry?.source === 'census' && !buildingLookupKnownMiss(addressLine(c))
+    })
+    .sort((a, b) => Number(b.is_customer) - Number(a.is_customer))
+    .slice(0, BUILDING_UPGRADES_PER_RUN)
+  let upgraded = 0
+  for (let i = 0; i < toUpgrade.length; i++) {
+    if (signal?.aborted) break
+    const c = toUpgrade[i]
+    onProgress?.(i + 1, toUpgrade.length, `Exact building · ${pinLabel(c)}`)
+    const point = await geocodeBuilding(addressLine(c), { zip: c.zip, signal }).catch(() => null)
+    if (!point || signal?.aborted) continue
+    pinCache.set(cacheKey(c), { ...point, exact: true, savedAt: Date.now(), source: 'building' })
+    byId.set(c.id, toPin(c, point, false))
+    upgraded++
+    if (upgraded % 5 === 0) {
+      savePinCache(pinCache)
+      publish()
+    }
+  }
+
   savePinCache(pinCache)
   publish()
   return [...byId.values()]
 }
+
+/** Per map open — at one lookup a second the rest continue next time. */
+const BUILDING_UPGRADES_PER_RUN = 400
 
 /**
  * Place one contact right now (map search tapped a shop that isn't pinned

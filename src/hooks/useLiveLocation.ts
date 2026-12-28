@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   enableLocationAccess,
   isLocationAccessEnabled,
+  isLocationAccessTurnedOff,
+  queryGeolocationPermission,
+  setLocationAccessEnabled,
   supportsLocationAccess,
 } from '../lib/locationAccess'
 import { getLocationBlockedHelp } from '../lib/pwa'
@@ -32,6 +35,18 @@ export function useLiveLocation(active: boolean) {
   const [enabled, setEnabled] = useState(() => supportsLocationAccess() && isLocationAccessEnabled())
   const compassRef = useRef<number | null>(null)
   const gpsHeadingRef = useRef<number | null>(null)
+
+  // Browser already allows location? Show the "you are here" arrow without a tap.
+  useEffect(() => {
+    if (enabled || !active || !supportsLocationAccess() || isLocationAccessTurnedOff()) return
+    let cancelled = false
+    void queryGeolocationPermission().then((state) => {
+      if (cancelled || state !== 'granted') return
+      setLocationAccessEnabled(true)
+      setEnabled(true)
+    })
+    return () => { cancelled = true }
+  }, [active, enabled])
 
   // GPS position.
   useEffect(() => {

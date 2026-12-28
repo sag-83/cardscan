@@ -1011,3 +1011,48 @@ export function openingStatusLine(periods: HoursPeriod[] | undefined, openNow?: 
   const sameDay = nextOpen.p.day === now.getDay() && nextOpen.wait < 1440
   return `Closed · Opens ${clock(nextOpen.p.hour, nextOpen.p.minute)}${sameDay ? '' : ` ${DAY[nextOpen.p.day]}`}`
 }
+
+// ── Google stores inside trip plans ─────────────────────────────────────────
+
+const LEAD_CONTACT_PREFIX = 'lead:'
+
+export function isLeadContactId(id: string): boolean {
+  return id.startsWith(LEAD_CONTACT_PREFIX)
+}
+export function leadIdFromContactId(id: string): string {
+  return id.slice(LEAD_CONTACT_PREFIX.length)
+}
+
+/** A not-visited Google store dressed as a card so the trip planners can route it. */
+export function leadAsTripContact(lead: StoreLead): Contact {
+  return {
+    ...leadToContact(lead, ''),
+    id: `${LEAD_CONTACT_PREFIX}${lead.id}`,
+    notes: 'Google store · not visited yet',
+  }
+}
+
+/**
+ * Every store from every searched state that you haven't covered yet (no card
+ * for it, not hidden, not permanently closed), with its exact Google spot.
+ */
+export async function loadUnvisitedLeads(
+  contacts: Contact[],
+  points: Map<string, { lat: number; lng: number }>,
+): Promise<StoreLead[]> {
+  const states = await listLoadedStates()
+  const user = readUser()
+  const cover = buildCoverIndex(contacts, points, user.links)
+  const out: StoreLead[] = []
+  const seen = new Set<string>()
+  for (const st of states) {
+    const data = await loadStateLeads(st)
+    for (const l of data?.leads ?? []) {
+      if (seen.has(l.id)) continue
+      seen.add(l.id)
+      if (l.closed === 'permanent' || user.dismissed[l.id] || cover.match(l)) continue
+      out.push(l)
+    }
+  }
+  return out
+}

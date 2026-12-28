@@ -276,6 +276,27 @@ function groupByCoarseLocation(contacts: Contact[]): Map<string, CoarseGroup> {
   return groups
 }
 
+/**
+ * Shops with an exact pin (your placed cards, Google stores) are checked
+ * against the radius right away — no city lookup needed for them.
+ */
+function splitExactPinned(
+  contacts: Contact[],
+  radiusCenter: GeoPoint,
+  radiusMiles: number,
+  skipped: TripSkipped,
+): { exact: Array<{ contact: Contact; point: GeoPoint }>; rest: Contact[] } {
+  const exact: Array<{ contact: Contact; point: GeoPoint }> = []
+  const rest: Contact[] = []
+  for (const contact of contacts) {
+    const pin = getCachedPinPoint(contact)
+    if (!pin?.exact) { rest.push(contact); continue }
+    if (distanceBetween(radiusCenter, pin.point) > radiusMiles) { skipped.outOfRadius++; continue }
+    exact.push({ contact, point: pin.point })
+  }
+  return { exact, rest }
+}
+
 function resolveCoarseGroup(group: CoarseGroup): Promise<GeoPoint | null> {
   if (group.kind === 'city') return geocodeCityCoords(group.city, group.state)
   if (!group.zip) return Promise.resolve(null)
@@ -359,8 +380,10 @@ export async function planTrip(
     )
   }
 
+  const split = splitExactPinned(nearby, radiusCenter, options.radiusMiles, skipped)
+
   // ─── Coarse pass: one lookup per city, then drop anything out of range ────
-  const groups = groupByCoarseLocation(nearby)
+  const groups = groupByCoarseLocation(split.rest)
   const pending = [...groups.values()].filter(
     (group) => !(group.kind === 'city' && getCachedCityCoords(group.city, group.state)),
   )
@@ -385,7 +408,11 @@ export async function planTrip(
     scanned++
   }
 
-  const inRange: { contact: Contact; radiusMiles: number; fromStartMiles: number }[] = []
+  const inRange: { contact: Contact; radiusMiles: number; fromStartMiles: number }[] = split.exact.map(({ contact, point }) => ({
+    contact,
+    radiusMiles: distanceBetween(radiusCenter, point),
+    fromStartMiles: distanceBetween(origin.point, point),
+  }))
   for (const group of groups.values()) {
     const point = coarsePoints.get(group)
     if (!point) {
@@ -610,7 +637,8 @@ export async function locateTripCandidates(
     return false
   })
 
-  const groups = groupByCoarseLocation(nearby)
+  const split = splitExactPinned(nearby, radiusCenter, options.radiusMiles, skipped)
+  const groups = groupByCoarseLocation(split.rest)
   const pending = [...groups.values()].filter(
     (group) => !(group.kind === 'city' && getCachedCityCoords(group.city, group.state)),
   )
@@ -635,7 +663,7 @@ export async function locateTripCandidates(
     scanned++
   }
 
-  const inRange: Contact[] = []
+  const inRange: Contact[] = split.exact.map((e) => e.contact)
   for (const group of groups.values()) {
     const point = coarsePoints.get(group)
     if (!point) {
@@ -657,7 +685,7 @@ export async function locateTripCandidates(
     Math.max(MIN_SHORTLIST, options.maxStops * SHORTLIST_MULTIPLIER * 2),
   )
   // Prefer contacts closer to the user's Start so day 1 begins near home.
-  const contactCoarse = new Map<string, GeoPoint>()
+  const contactCoarse = new Map<string, GeoPoint>(split.exact.map((e) => [e.contact.id, e.point]))
   for (const group of groups.values()) {
     const point = coarsePoints.get(group)
     if (!point) continue

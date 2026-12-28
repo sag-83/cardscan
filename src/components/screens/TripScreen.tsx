@@ -98,7 +98,28 @@ import {
   resolveCityCenter,
   resolveTripScopeOrigin,
 } from '../../lib/tripScope'
-import { distanceBetween } from '../../lib/geoMath'
+import { distanceBetween, inDirectionCone, type DirectionCone } from '../../lib/geoMath'
+import {
+  isLeadContactId,
+  leadAsTripContact,
+  leadIdFromContactId,
+  loadUnvisitedLeads,
+} from '../../lib/storeLeads'
+import { getCachedPinPoint, getVirtualPin, registerVirtualPins } from '../../lib/customerMapPins'
+import { useLiveLocation } from '../../hooks/useLiveLocation'
+
+/** Which stores a plan may use: your cards, the grey Google stores, or both. */
+type StoreSource = 'cards' | 'both' | 'google'
+const STORE_SOURCE_KEY = 'cs_trip_store_source_v1'
+
+/** Near me, but only ahead: a compass direction (or the way the phone faces). */
+type Heading = 'any' | 'N' | 'E' | 'S' | 'W' | 'live'
+const HEADING_DEG: Record<'N' | 'E' | 'S' | 'W', number> = { N: 0, E: 90, S: 180, W: 270 }
+const HEADING_NAME: Record<Exclude<Heading, 'any'>, string> = {
+  N: 'north', E: 'east', S: 'south', W: 'west', live: 'the way you’re facing',
+}
+/** ± degrees either side of the heading that still count as "ahead". */
+const DIRECTION_HALF_ANGLE = 50
 
 /** City / area filters include the whole territory up to this far from its center. */
 const TERRITORY_RADIUS_MILES = 300
@@ -152,12 +173,14 @@ interface TripSettings {
   endMode: EndMode
   home: SavedPlace
   customEnd: SavedPlace
+  /** The finish was picked on purpose. Until then a day ends at its last shop (no loop home). */
+  endChosen?: boolean
 }
 
 const DEFAULT_SETTINGS: TripSettings = {
   options: DEFAULT_TRIP_OPTIONS,
   startMode: 'home',
-  endMode: 'home',
+  endMode: 'none',
   home: DEFAULT_HOME,
   customEnd: { label: '' },
 }
@@ -188,6 +211,9 @@ function loadSettings(): TripSettings {
       options: { ...DEFAULT_TRIP_OPTIONS, ...(saved.options ?? {}) },
       home: saved.home?.label ? saved.home : DEFAULT_HOME,
       customEnd: saved.customEnd ?? { label: '' },
+      // Old saves defaulted to "Back to home" without anyone choosing it,
+      // which turned one-way days into loops. Respect only a real choice.
+      endMode: saved.endChosen ? (saved.endMode ?? 'none') : 'none',
     }
   } catch {
     return DEFAULT_SETTINGS
@@ -278,6 +304,10 @@ export function TripScreen() {
   const [roadStatus, setRoadStatus] = useState('')
   const [mapExpanded, setMapExpanded] = useState(false)
   const [mapFilter, setMapFilter] = useState<TripMapFilter>('all')
+
+  // ── Which way: everything around you, or only what's ahead ──
+  const [heading, setHeading] = useState<Heading>('any')
+  const headingLive = useLiveLocation(heading === 'live' && screenTab === 'plan')
   const [mapTapMode, setMapTapMode] = useState<TripMapTapMode>('pick')
   const [startPlaceLocked, setStartPlaceLocked] = useState(false)
   const [mapStartContactId, setMapStartContactId] = useState<string | null>(null)
@@ -410,7 +440,50 @@ export function TripScreen() {
   }, [cityKey])
   const cityCenterPoint = cityCenter?.key === cityKey ? cityCenter.point : null
 
-  const scoped = useMemo(() => contacts.filter((c) => {
+  // ── Grey Google stores as trip stops ──
+  const [storeSource, setStoreSource] = useState<StoreSource>(() => {
+    const v = localStorage.getItem(STORE_SOURCE_KEY)
+    return v === 'both' || v === 'google' ? v : 'cards'
+  })
+  useEffect(() => {
+    try { localStorage.setItem(STORE_SOURCE_KEY, storeSource) } catch { /* ignore */ }
+  }, [storeSource])
+  const [leadContacts, setLeadContacts] = useState<Contact[]>([])
+  const [leadsLoading, setLeadsLoading] = useState(false)
+  // A saved plan with Google stops needs their spots even when "My cards" is picked now.
+  const planHasLeadStops = Boolean(
+    plan?.stops.some((st) => isLeadContactId(st.contact.id))
+    || savedItinerary?.days.some((d) => d.stops.some((st) => isLeadContactId(st.contactId))),
+  )
+  const needLeads = storeSource !== 'cards' || planHasLeadStops
+  useEffect(() => {
+    if (!needLeads) return
+    let cancelled = false
+    setLeadsLoading(true)
+    const t = window.setTimeout(() => {
+      void (async () => {
+        const points = new Map<string, { lat: number; lng: number }>()
+        for (const c of allContacts) {
+          const p = getCachedPinPoint(c)
+          if (p) points.set(c.id, p.point)
+        }
+        const leads = await loadUnvisitedLeads(allContacts, points)
+        if (cancelled) return
+        registerVirtualPins(leads.map((l) => [`lead:${l.id}`, { lat: l.lat, lng: l.lng }]))
+        setLeadContacts(leads.map(leadAsTripContact))
+        setLeadsLoading(false)
+      })()
+    }, 300)
+    return () => { cancelled = true; window.clearTimeout(t) }
+  }, [needLeads, allContacts])
+  /** Everything a plan can pick from, per "Which stores". */
+  const planContacts = useMemo(() => (
+    storeSource === 'cards' ? contacts
+      : storeSource === 'google' ? leadContacts
+        : [...contacts, ...leadContacts]
+  ), [storeSource, contacts, leadContacts])
+
+  const scoped = useMemo(() => planContacts.filter((c) => {
     if (cityCenterMode) {
       // Rough cut with positions we already know; the planner does the exact
       // street-level radius check. Unknown positions stay in.
@@ -430,7 +503,7 @@ export function TripScreen() {
     if (filterType === 'call_interested' && !interestedIds.has(c.id)) return false
     if (minStars > 0 && c.stars < minStars) return false
     return true
-  }), [contacts, filterState, cityCenterMode, cityCenterPoint, options.radiusMiles, filterArea, filterType, minStars, interestedIds])
+  }), [planContacts, filterState, cityCenterMode, cityCenterPoint, options.radiusMiles, filterArea, filterType, minStars, interestedIds])
 
   const loggedVisited = useMemo(() => allLoggedVisitedIds(tripLogs), [tripLogs])
 
@@ -533,7 +606,12 @@ export function TripScreen() {
     if (scannerFilter && !contacts.length) {
       return `No cards scanned by ${scannerFilter} yet. Set “Scanned by” to Everyone to plan with all cards.`
     }
-    let rows = contacts
+    if (storeSource === 'google' && !leadContacts.length) {
+      return leadsLoading
+        ? 'Loading your Google stores…'
+        : 'No grey Google stores yet. On the map, open “Stores to visit”, pick a state and search it first.'
+    }
+    let rows = planContacts
     const steps: Array<[string, (c: Contact) => boolean]> = [
       [`state ${filterState}`, (c) => cityCenterMode || !filterState || normalizeStateValue(c.state) === filterState],
       [`the ${options.radiusMiles}-mile radius around ${filterCity}`, (c) => {
@@ -614,16 +692,36 @@ export function TripScreen() {
 
       const omit = omitIdsForPlan(excludedNow)
       // Road trips search the wider library along the highway; area plans use filters.
-      const poolBase = planMode === 'road' ? contacts : scoped
-      const pool = poolBase.filter((c) => !omit.has(c.id))
+      const poolBase = planMode === 'road' ? planContacts : scoped
+      // Only what's ahead (east, west, …) when a direction is picked.
+      let cone: DirectionCone | null = null
+      if (planMode !== 'road' && heading !== 'any') {
+        const bearing = heading === 'live' ? headingLive.location?.heading ?? null : HEADING_DEG[heading]
+        if (bearing === null) {
+          throw new TripPlanError('Can’t tell which way you’re facing yet — hold the phone flat for a moment, or pick North / East / South / West.')
+        }
+        cone = { center: origin.point, bearing, halfAngle: DIRECTION_HALF_ANGLE, radiusMiles: options.radiusMiles }
+      }
+      const pool = poolBase.filter((c) => {
+        if (omit.has(c.id)) return false
+        if (!cone) return true
+        const p = knownContactPoint(c)
+        return Boolean(p && inDirectionCone(p, cone))
+      })
       if (pool.length === 0 && planMode !== 'road') {
+        if (cone && heading !== 'any') {
+          throw new TripPlanError(`No shops ${options.radiusMiles} mi or closer toward ${HEADING_NAME[heading]} of ${origin.label}. Widen the miles or pick another direction.`)
+        }
         throw new TripPlanError(explainEmptyScope())
       }
 
       // Radius center: selected state/city/area when set (so MD + 150 mi works from
       // an NJ home). Route still begins at `origin` (Home when they picked Home).
       let radiusFrom: { lat: number; lng: number } | undefined
-      if (cityCenterMode) {
+      if (cone) {
+        // Ahead-of-me: miles are counted from where you are, nothing else.
+        radiusFrom = cone.center
+      } else if (cityCenterMode) {
         const center = cityCenterPoint ?? await resolveCityCenter(filterCity, filterState, contacts)
         if (!center) {
           throw new TripPlanError(`Couldn't find “${filterCity}” on the map. Check the spelling or add the state.`)
@@ -642,7 +740,7 @@ export function TripScreen() {
       // A chosen area IS the territory: every shop in it belongs on the plan,
       // even if the mile slider is smaller than the region. A chosen city is a
       // center instead — the slider is the reach around it.
-      const scopeIsTerritory = planMode !== 'road' && !cityCenterMode && Boolean(filterArea.trim())
+      const scopeIsTerritory = planMode !== 'road' && !cone && !cityCenterMode && Boolean(filterArea.trim())
       const effectiveRadius = scopeIsTerritory
         ? Math.max(options.radiusMiles, TERRITORY_RADIUS_MILES)
         : options.radiusMiles
@@ -694,7 +792,8 @@ export function TripScreen() {
               end: endSpec,
               dayCount: journeyDays,
               stopsPerDay: options.maxStops,
-              maxDetourMiles: Math.max(25, options.radiusMiles),
+              // Exactly what the slider says — no hidden minimum.
+              maxDetourMiles: options.radiusMiles,
               minutesPerStop: options.minutesPerStop,
               priority: options.priority,
               contacts: pool,
@@ -884,6 +983,17 @@ export function TripScreen() {
     return ids
   }, [plan, savedItinerary])
 
+  /** Google stops aren't map pins of your cards — hand the map their exact spots. */
+  const leadStopSpots = (stops: Array<{ id: string; label: string }>) => {
+    const out: Record<string, { lat: number; lng: number; label: string }> = {}
+    for (const st of stops) {
+      if (!isLeadContactId(st.id)) continue
+      const p = getVirtualPin(st.id)
+      if (p) out[st.id] = { ...p, label: st.label }
+    }
+    return out
+  }
+
   const dayRoutes: TripMapDayRoute[] = useMemo(() => {
     const startPoint = savedItinerary?.originPoint
       ?? lastRun?.origin.point
@@ -894,6 +1004,7 @@ export function TripScreen() {
         dayIndex: d.dayIndex,
         label: d.title || `Day ${d.dayIndex}`,
         contactIds: d.stops.map((s) => s.contactId),
+        extraStops: leadStopSpots(d.stops.map((s) => ({ id: s.contactId, label: s.company || s.name }))),
         // Only Day 1 draws the leg out of Home / Start.
         fromPoint: d.dayIndex === 1 ? startPoint : undefined,
       }))
@@ -903,11 +1014,24 @@ export function TripScreen() {
         dayIndex: 1,
         label: 'Today',
         contactIds: plan.stops.map((s) => s.contact.id),
+        extraStops: leadStopSpots(plan.stops.map((s) => ({ id: s.contact.id, label: s.contact.company || s.contact.name }))),
         fromPoint: startPoint,
       }]
     }
     return []
-  }, [savedItinerary, plan, lastRun, home.point])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedItinerary, plan, lastRun, home.point, leadContacts])
+
+  /** Tap a stop: your card opens its details; a Google store opens its store card on the map. */
+  const [leadFocus, setLeadFocus] = useState<{ id: string; state: string; n: number } | null>(null)
+  const openStop = (id: string) => {
+    if (!isLeadContactId(id)) {
+      setDetailContactId(id)
+      return
+    }
+    const c = leadContacts.find((x) => x.id === id)
+    setLeadFocus({ id: leadIdFromContactId(id), state: c?.state ?? '', n: Date.now() })
+  }
 
   const placeLabel = (pick: TripMapPick) => (
     pick.address ? `${pick.label} · ${pick.address}` : pick.label
@@ -1032,6 +1156,14 @@ export function TripScreen() {
           active={planChrome}
           compact={!isDesktop}
           dayRoutes={dayRoutes}
+          direction={planMode !== 'road' && heading !== 'any'
+            ? {
+                bearing: heading === 'live' ? null : HEADING_DEG[heading],
+                halfAngle: DIRECTION_HALF_ANGLE,
+                radiusMiles: options.radiusMiles,
+              }
+            : null}
+          focusLeadRequest={leadFocus}
           routeFitToken={savedItinerary?.id ?? (plan ? `day:${plan.stops.map((s) => s.contact.id).join(',')}` : '')}
           boundaryFilter={{ state: filterState, city: filterCity, area: filterArea }}
           homePlace={home}
@@ -1110,7 +1242,7 @@ export function TripScreen() {
         <TripHistoryPanel
           tripLogs={tripLogs}
           contacts={contacts}
-          onOpenContact={setDetailContactId}
+          onOpenContact={openStop}
           onDeleteLog={(id) => {
             deleteTripLog(id)
             showToast('Trip log deleted')
@@ -1245,14 +1377,14 @@ export function TripScreen() {
               <Group label="Ends at">
                 <select
                   value={endMode}
-                  onChange={(e) => patch({ endMode: e.target.value as EndMode })}
+                  onChange={(e) => patch({ endMode: e.target.value as EndMode, endChosen: true })}
                   style={{ ...dropdownStyle(endMode !== 'none'), width: '100%' }}
                   aria-label="Where the trip ends"
                 >
                   <option value="home">Back to home</option>
                   <option value="start">Back to where I started</option>
                   <option value="custom">A different place</option>
-                  <option value="none">Nowhere — stop at the last call</option>
+                  <option value="none">Nowhere — stop at the last shop (one way)</option>
                 </select>
                 {endMode === 'home' && startMode !== 'home' && (
                   <HomeRow
@@ -1280,6 +1412,81 @@ export function TripScreen() {
                 )}
               </Group>
             )}
+
+            {planMode !== 'road' && (
+              <Group label="Which way · near me">
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  {([
+                    ['any', 'All around'],
+                    ['N', '↑ North'],
+                    ['E', '→ East'],
+                    ['S', '↓ South'],
+                    ['W', '← West'],
+                    ['live', 'Way I’m facing'],
+                  ] as Array<[Heading, string]>).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => {
+                        setHeading(value)
+                        if (value === 'live') void headingLive.start()
+                        if (value !== 'any' && (startMode !== 'device' || endMode !== 'none')) {
+                          patch({ startMode: 'device', endMode: 'none' })
+                          showToast('Start set to where you are · one way ahead')
+                        }
+                      }}
+                      style={{
+                        padding: '7px 10px', borderRadius: 999, cursor: 'pointer',
+                        fontSize: 12, fontWeight: 750,
+                        border: `1.5px solid ${heading === value ? 'var(--accent)' : 'var(--border2)'}`,
+                        background: heading === value ? 'var(--accent)' : 'var(--bg3)',
+                        color: heading === value ? '#fff' : 'var(--text2)',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text3)', marginTop: 6, lineHeight: 1.45 }}>
+                  {heading === 'any'
+                    ? 'Shops in every direction within the miles below.'
+                    : `Only shops ahead of you toward ${HEADING_NAME[heading]} (a ${DIRECTION_HALF_ANGLE * 2}° wedge), within ${options.radiusMiles} mi of where you are — the map shows the same wedge.`}
+                  {heading === 'live' && headingLive.location?.heading == null && ' Waiting for the compass…'}
+                </div>
+              </Group>
+            )}
+
+            <Group label="Which stores">
+              <div style={{ display: 'flex', gap: 6 }}>
+                <SegButton
+                  active={storeSource === 'cards'}
+                  onClick={() => setStoreSource('cards')}
+                  icon={<ClipboardCheck className="size-3.5 shrink-0" aria-hidden />}
+                  label="My cards"
+                />
+                <SegButton
+                  active={storeSource === 'both'}
+                  onClick={() => setStoreSource('both')}
+                  icon={<Route className="size-3.5 shrink-0" aria-hidden />}
+                  label="Cards + new"
+                />
+                <SegButton
+                  active={storeSource === 'google'}
+                  onClick={() => setStoreSource('google')}
+                  icon={<MapPin className="size-3.5 shrink-0" aria-hidden />}
+                  label="Never visited"
+                />
+              </div>
+              {storeSource !== 'cards' && (
+                <div style={{ fontSize: 11.5, color: 'var(--text3)', marginTop: 6, lineHeight: 1.45 }}>
+                  {leadsLoading
+                    ? 'Loading your grey Google stores…'
+                    : leadContacts.length
+                      ? `${leadContacts.length} grey Google store${leadContacts.length === 1 ? '' : 's'} you’ve never visited${storeSource === 'google' ? ' — only these are planned' : ' are added to your cards'}.`
+                      : 'No grey Google stores yet — search a state under “Stores to visit” on the map first.'}
+                </div>
+              )}
+            </Group>
 
             <Group label="Which contacts">
               <div style={{ marginBottom: 6 }}><ScannedByFilter compact /></div>
@@ -1344,16 +1551,27 @@ export function TripScreen() {
               </div>
               <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
                 <select
-                  value={filterType}
-                  onChange={(e) => setFilterType(e.target.value)}
-                  style={{ ...dropdownStyle(!!filterType), flex: 1.4, minWidth: 0 }}
+                  value={storeSource === 'google' ? 'google_new' : filterType}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    if (v === 'google_new') {
+                      // Never visited = only the grey Google stores, nothing else.
+                      setStoreSource('google')
+                      setFilterType('')
+                      return
+                    }
+                    if (storeSource === 'google') setStoreSource('cards')
+                    setFilterType(v)
+                  }}
+                  style={{ ...dropdownStyle(!!filterType || storeSource === 'google'), flex: 1.4, minWidth: 0 }}
                 >
                   <option value="">Everyone</option>
+                  <option value="google_new">Never visited · grey Google stores only</option>
                   <option value="customer">Customers only</option>
                   <option value="call_interested">Interested on the phone</option>
                   <option value="goods_shown">Goods shown</option>
                   <option value="goods_shown_prospects">Goods shown · not customers</option>
-                  <option value="not_visited">Not visited yet</option>
+                  <option value="not_visited">My cards · goods not shown yet</option>
                 </select>
                 <select
                   value={minStars}
@@ -1716,7 +1934,7 @@ export function TripScreen() {
             setSavedItinerary(null)
             setDismissedIds([])
           }}
-          onOpenContact={setDetailContactId}
+          onOpenContact={openStop}
           onReorderStop={(dayIndex, fromIndex, toIndex) => {
             setSavedItinerary(reorderDayStops(savedItinerary, dayIndex, fromIndex, toIndex))
           }}
@@ -1728,7 +1946,7 @@ export function TripScreen() {
                 itinerary: savedItinerary,
                 dayIndex,
                 removeContactId: contactId,
-                contacts,
+                contacts: planContacts,
                 targetStopsPerDay: savedItinerary.stopsPerDay || options.maxStops,
                 maxNearbyMiles: Math.max(40, options.radiusMiles),
                 priority: options.priority,
@@ -1757,7 +1975,7 @@ export function TripScreen() {
           plan={plan}
           excludedCount={excluded.length}
           busy={working}
-          onOpenContact={setDetailContactId}
+          onOpenContact={openStop}
           onRemoveStop={removeStop}
           onRestoreRemoved={restoreRemoved}
           onReplan={() => {
@@ -2448,6 +2666,9 @@ function StopRow({ stop, index, busy, onOpen, onRemove }: {
           />
           {stop.approximate && (
             <Chip tone="warning" icon={<MapPin className="size-3 shrink-0" aria-hidden />} text="approx" />
+          )}
+          {isLeadContactId(stop.contact.id) && (
+            <Chip tone="info" icon={<MapPin className="size-3 shrink-0" aria-hidden />} text="Google · never visited" />
           )}
         </div>
       </div>

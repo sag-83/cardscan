@@ -31,6 +31,7 @@ import {
 } from '../lib/customerMapPins'
 import { contactSearchScore } from '../lib/tripText'
 import { fuzzyScore } from '../lib/fuzzySearch'
+import { inDirectionCone, type DirectionCone } from '../lib/geoMath'
 import { useCustomStatuses } from '../lib/customStatuses'
 import {
   CUSTOMER_COLOR,
@@ -94,6 +95,15 @@ export interface TripMapDayRoute {
   contactIds: string[]
   /** Where this day physically leaves from (Home on Day 1). Drawn before stop 1. */
   fromPoint?: { lat: number; lng: number }
+  /** Stops that aren't your cards (grey Google stores): their exact spot + name. */
+  extraStops?: Record<string, { lat: number; lng: number; label: string }>
+}
+
+/** "Only what's ahead of me": bearing null = the way the phone faces. */
+export interface TripMapDirection {
+  bearing: number | null
+  halfAngle: number
+  radiusMiles: number
 }
 
 export interface TripMapPick {
@@ -146,6 +156,10 @@ interface Props {
   onHomeResolved?: (point: { lat: number; lng: number }, source?: 'building' | 'census' | 'manual' | 'search') => void
   /** Open the Home address editor in Trip setup. */
   onEditHome?: () => void
+  /** Show only pins inside this wedge from your live position. */
+  direction?: TripMapDirection | null
+  /** Open this Google store's card (a trip stop was tapped). */
+  focusLeadRequest?: { id: string; state: string; n: number } | null
 }
 
 function toPick(pin: CustomerMapPin): TripMapPick {
@@ -181,6 +195,8 @@ export function TripMapPanel({
   homePlace,
   onHomeResolved,
   onEditHome,
+  direction = null,
+  focusLeadRequest = null,
 }: Props) {
   const { theme, toggle: toggleTheme } = useTheme()
   // Phone turned sideways (rotation lock off): map only, full screen. A corner
@@ -322,16 +338,31 @@ export function TripMapPanel({
     return c ? contactMatchesMapFilter(c, filter) : filter === 'all'
   }
 
+  // ── You are here (always on while location is allowed) ──
+  const live = useLiveLocation(active)
+  /** The "ahead of me" wedge, from where you are now (rounded so GPS jitter doesn't redraw). */
+  const liveLat = live.location ? Math.round(live.location.lat * 1000) / 1000 : null
+  const liveLng = live.location ? Math.round(live.location.lng * 1000) / 1000 : null
+  const liveHeading = live.location?.heading != null ? Math.round(live.location.heading / 10) * 10 : null
+  const cone = useMemo<DirectionCone | null>(() => {
+    if (!direction || liveLat === null || liveLng === null) return null
+    const bearing = direction.bearing ?? liveHeading
+    if (bearing === null) return null
+    return { center: { lat: liveLat, lng: liveLng }, bearing, halfAngle: direction.halfAngle, radiusMiles: direction.radiusMiles }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [direction?.bearing, direction?.halfAngle, direction?.radiusMiles, liveLat, liveLng, liveHeading])
+
   // Search never hides pins — it lists matches to jump to. Only the
   // layer chips (Customers, Goods shown, added statuses…) filter what's drawn.
   const visible = useMemo(
-    () => (filter === 'all'
-      ? pins
-      : pins.filter((p) => {
-        const c = contactById.get(p.contactId)
-        return c ? contactMatchesMapFilter(c, filter) : false
-      })),
-    [pins, filter, contactById],
+    () => pins.filter((p) => {
+      // Heading east? Only what's ahead is drawn (route stops always stay).
+      if (cone && !inDirectionCone(p.point, cone) && !highlightIds?.has(p.contactId)) return false
+      if (filter === 'all') return true
+      const c = contactById.get(p.contactId)
+      return c ? contactMatchesMapFilter(c, filter) : false
+    }),
+    [pins, filter, contactById, cone, highlightIds],
   )
 
   const pinById = useMemo(() => new Map(pins.map((p) => [p.contactId, p])), [pins])
@@ -693,6 +724,7 @@ export function TripMapPanel({
       boundaryLayerRef.current = null
       homeLayerRef.current = null
       meLayerRef.current = null
+      coneLayerRef.current = null
       focusLayerRef.current = null
       meMarkerRef.current = null
       meCircleRef.current = null
@@ -817,13 +849,15 @@ export function TripMapPanel({
     let leadFocus: L.CircleMarker | null = null
     for (const lead of leadsLeft) {
       const isFocus = selectedLead?.id === lead.id
+      const onRoute = dayColorByContact.get(`lead:${lead.id}`)
+      if (cone && !onRoute && !isFocus && !inDirectionCone(lead, cone)) continue
       const marker = L.circleMarker([lead.lat, lead.lng], {
         renderer: leadRendererRef.current ?? undefined,
-        radius: (isFocus ? 10 : 6) + grow,
+        radius: (isFocus ? 10 : onRoute ? 8 : 6) + grow,
         color: isFocus ? '#ff3b30' : '#fff',
-        weight: isFocus ? 3 : 1.5,
+        weight: isFocus ? 3 : onRoute ? 2.5 : 1.5,
         opacity: 1,
-        fillColor: isFocus ? '#ff3b30' : LEAD_COLOR,
+        fillColor: isFocus ? '#ff3b30' : onRoute ? onRoute.color : LEAD_COLOR,
         fillOpacity: lead.closed ? 0.5 : 0.95,
         interactive: !COARSE_POINTER,
       })
@@ -843,7 +877,7 @@ export function TripMapPanel({
       if (isFocus) leadFocus = marker
     }
     leadFocus?.bringToFront()
-  }, [showLeads, leadsLeft, zoom, selectedLead])
+  }, [showLeads, leadsLeft, zoom, selectedLead, cone, dayColorByContact])
 
   // Big pulsing pin + name on the focused spot, above everything else.
   useEffect(() => {
@@ -874,13 +908,72 @@ export function TripMapPanel({
     marker.addTo(layer)
   }, [focusTarget])
 
+  // The "ahead of me" wedge, drawn from your live position out to the miles.
+  const coneLayerRef = useRef<L.LayerGroup | null>(null)
+  const coneFitRef = useRef('')
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map) return
+    if (!coneLayerRef.current) coneLayerRef.current = L.layerGroup().addTo(map)
+    const layer = coneLayerRef.current
+    layer.clearLayers()
+    if (!cone) { coneFitRef.current = ''; return }
+    const { center, bearing, halfAngle, radiusMiles } = cone
+    const ring: L.LatLngExpression[] = [[center.lat, center.lng]]
+    const steps = 28
+    for (let i = 0; i <= steps; i++) {
+      const deg = bearing - halfAngle + (2 * halfAngle * i) / steps
+      const rad = (deg * Math.PI) / 180
+      const dLat = (radiusMiles / 69) * Math.cos(rad)
+      const dLng = (radiusMiles / (69 * Math.cos((center.lat * Math.PI) / 180))) * Math.sin(rad)
+      ring.push([center.lat + dLat, center.lng + dLng])
+    }
+    const poly = L.polygon(ring, {
+      color: '#0a84ff', weight: 1.5, opacity: 0.7, fillColor: '#0a84ff', fillOpacity: 0.07,
+      dashArray: '6 6', interactive: false,
+    }).addTo(layer)
+    const key = `${bearing}|${radiusMiles}`
+    if (key !== coneFitRef.current && !userInteractingRef.current) {
+      coneFitRef.current = key
+      map.fitBounds(poly.getBounds().pad(0.08), { animate: true })
+    }
+  }, [cone])
+
+  // A Google stop was tapped in the trip list: open its store card.
+  const pendingLeadRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!focusLeadRequest) return
+    const hit = leadsLeft?.find((l) => l.id === focusLeadRequest.id)
+    if (hit) {
+      pendingLeadRef.current = null
+      setSelected(null)
+      setSelectedLead(hit)
+      mapRef.current?.flyTo([hit.lat, hit.lng], Math.max(mapRef.current.getZoom(), 15), { duration: 0.6 })
+      return
+    }
+    pendingLeadRef.current = focusLeadRequest.id
+    const st = normalizeStateValue(focusLeadRequest.state)
+    if (st && st !== leadState) setLeadState(st)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusLeadRequest?.n])
+  useEffect(() => {
+    const id = pendingLeadRef.current
+    if (!id || !leadsLeft) return
+    const hit = leadsLeft.find((l) => l.id === id)
+    if (!hit) return
+    pendingLeadRef.current = null
+    setSelected(null)
+    setSelectedLead(hit)
+    mapRef.current?.flyTo([hit.lat, hit.lng], Math.max(mapRef.current.getZoom(), 15), { duration: 0.6 })
+  }, [leadsLeft])
+
   // Draw colored day paths once pins exist (order follows itinerary stop list).
   useEffect(() => {
     const map = mapRef.current
     const routeLayer = routeLayerRef.current
     if (!map || !routeLayer) return
     routeLayer.clearLayers()
-    if (!dayRoutes.length || !pins.length) {
+    if (!dayRoutes.length) {
       routeFitKeyRef.current = ''
       return
     }
@@ -899,10 +992,17 @@ export function TripMapPanel({
         routeBounds.extend([day.fromPoint.lat, day.fromPoint.lng])
       }
       for (const id of day.contactIds) {
-        const pin = byId.get(id)
-        if (!pin) continue
-        pts.push([pin.point.lat, pin.point.lng])
-        routeBounds.extend([pin.point.lat, pin.point.lng])
+        const extra = day.extraStops?.[id]
+        const pt = byId.get(id)?.point ?? extra
+        if (!pt) continue
+        pts.push([pt.lat, pt.lng])
+        routeBounds.extend([pt.lat, pt.lng])
+        if (extra) {
+          // Google store on the route — not one of your card pins, so draw it here.
+          L.circleMarker([extra.lat, extra.lng], {
+            radius: 7, color: '#fff', weight: 2.5, fillColor: color, fillOpacity: 1, interactive: true,
+          }).bindTooltip(`${escapeHtml(extra.label)} · Google store, not visited yet`, { direction: 'top' }).addTo(routeLayer)
+        }
       }
       if (!pts.length) continue
 
@@ -1116,7 +1216,6 @@ export function TripMapPanel({
   }, [homePlace?.label, homePlace?.point?.lat, homePlace?.point?.lng])
 
   // ── You are here: blue dot + direction arrow, like Google / Apple Maps ──
-  const live = useLiveLocation(active)
   const [locating, setLocating] = useState(false)
 
   useEffect(() => {

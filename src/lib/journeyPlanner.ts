@@ -22,7 +22,7 @@ import {
   getCachedCityCoords,
 } from './geocode'
 import { newTripId } from './tripHistory'
-import { fetchDrivingRoute } from './osrm'
+import { fetchDrivingMatrix, fetchDrivingRoute } from './osrm'
 import { planRoute, type CostMatrix } from './routeOptimizer'
 import {
   matchesTripAudience,
@@ -260,6 +260,24 @@ function selectBandCluster(
   return orderLocatedTowardEnd(origin, picked)
 }
 
+/** Same day, ordered on OSRM driving times; the last stop stays pinned last. */
+async function orderDayByRoad(origin: GeoPoint, items: Located[], signal?: AbortSignal): Promise<Located[]> {
+  if (items.length <= 2) return items
+  const endItem = items[items.length - 1]
+  const middle = items.slice(0, -1)
+  const pts: GeoPoint[] = [origin, ...middle.map((i) => i.point), endItem.point]
+  let road: Awaited<ReturnType<typeof fetchDrivingMatrix>> = null
+  try { road = await fetchDrivingMatrix(pts, signal) } catch { road = null }
+  if (!road) return items
+  const { order } = planRoute(road.durations, {
+    candidates: middle.map((_, i) => i + 1),
+    limit: middle.length,
+    endIndex: pts.length - 1,
+  })
+  const mids = order.slice(1).map((idx) => middle[idx - 1]).filter(Boolean)
+  return mids.length === middle.length ? [...mids, endItem] : items
+}
+
 /**
  * TSP order for the day, but always finish at the stop furthest along the
  * A→B corridor — so tomorrow morning is closer to the destination (connected trip).
@@ -474,6 +492,10 @@ export async function planJourney(req: JourneyRequest): Promise<TripItinerary> {
     }
 
     for (const p of picked) remaining.delete(p.contact.id)
+
+    // Re-order on real road times (not straight lines) so a curving highway
+    // doesn't zig-zag: still finishing at the stop furthest toward B.
+    picked = await orderDayByRoad(cursorPoint, picked, req.signal)
 
     const lastStop = picked[picked.length - 1]
     const endLabel = isLast

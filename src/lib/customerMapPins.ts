@@ -547,7 +547,22 @@ export async function resolveSinglePin(
 }
 
 /** Street-level (or last refined) coords from the map pin cache — preferred for routing. */
+/**
+ * Exact positions for stand-in cards that aren't saved contacts (Google
+ * "not visited yet" stores planned into a trip). Every planner reads
+ * positions through getCachedPinPoint, so they need no geocoding.
+ */
+const virtualPins = new Map<string, GeoPoint>()
+export function registerVirtualPins(entries: Array<[string, GeoPoint]>) {
+  for (const [id, point] of entries) virtualPins.set(id, point)
+}
+export function getVirtualPin(id: string): GeoPoint | null {
+  return virtualPins.get(id) ?? null
+}
+
 export function getCachedPinPoint(contact: Contact): { point: GeoPoint; exact: boolean } | null {
+  const virtual = virtualPins.get(contact.id)
+  if (virtual) return { point: virtual, exact: true }
   const cached = pinCache.get(cacheKey(contact))
   if (!cached) return null
   return { point: { lat: cached.lat, lng: cached.lng }, exact: Boolean(cached.exact) }

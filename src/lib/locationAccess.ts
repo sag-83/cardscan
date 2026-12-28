@@ -37,6 +37,11 @@ export function isLocationAccessEnabled(): boolean {
   return localStorage.getItem(ENABLED_KEY) === 'true'
 }
 
+/** True when the user turned location off in Settings on purpose. */
+export function isLocationAccessTurnedOff(): boolean {
+  return localStorage.getItem(ENABLED_KEY) === 'false'
+}
+
 export function setLocationAccessEnabled(enabled: boolean): void {
   localStorage.setItem(ENABLED_KEY, enabled ? 'true' : 'false')
   if (!enabled) localStorage.removeItem(LAST_POS_KEY)

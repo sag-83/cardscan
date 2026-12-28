@@ -297,9 +297,127 @@ export function improveTour(order: number[], matrix: CostMatrix, endIndex: EndIn
   return { order: current, cost: currentCost }
 }
 
+/** Exact search is used up to this many stops (2^12 · 12² ≈ 0.6M steps — instant). */
+const EXACT_MAX_STOPS = 12
+
+/**
+ * Held-Karp dynamic programming: the provably shortest order for a fixed set
+ * of stops, leaving from the origin and finishing at `endIndex` (or at the
+ * last stop when null). Dijkstra finds the shortest path between two places;
+ * this finds the shortest way to chain all of them.
+ */
+export function exactOrder(stops: number[], matrix: CostMatrix, endIndex: EndIndex): number[] | null {
+  const n = stops.length
+  if (n === 0) return [ORIGIN_INDEX]
+  if (n > EXACT_MAX_STOPS) return null
+  const full = 1 << n
+  const cost = new Float64Array(full * n).fill(Infinity)
+  const parent = new Int8Array(full * n).fill(-1)
+  for (let j = 0; j < n; j++) cost[(1 << j) * n + j] = matrix[ORIGIN_INDEX][stops[j]]
+  for (let mask = 1; mask < full; mask++) {
+    for (let j = 0; j < n; j++) {
+      if (!(mask & (1 << j))) continue
+      const here = cost[mask * n + j]
+      if (!Number.isFinite(here)) continue
+      for (let k = 0; k < n; k++) {
+        if (mask & (1 << k)) continue
+        const next = mask | (1 << k)
+        const c = here + matrix[stops[j]][stops[k]]
+        if (c < cost[next * n + k] - EPSILON) {
+          cost[next * n + k] = c
+          parent[next * n + k] = j
+        }
+      }
+    }
+  }
+  const all = full - 1
+  let bestLast = -1
+  let best = Infinity
+  for (let j = 0; j < n; j++) {
+    const tail = endIndex === null ? 0 : matrix[stops[j]][endIndex]
+    const c = cost[all * n + j] + tail
+    if (c < best - EPSILON) { best = c; bestLast = j }
+  }
+  if (bestLast < 0) return null
+  const rev: number[] = []
+  let mask = all
+  let j = bestLast
+  while (j >= 0) {
+    rev.push(stops[j])
+    const p = parent[mask * n + j]
+    mask &= ~(1 << j)
+    j = p
+  }
+  return [ORIGIN_INDEX, ...rev.reverse()]
+}
+
+/**
+ * Trade a chosen stop for an unused candidate whenever that makes the day
+ * shorter — the orderers alone only ever reorder the stops they first picked.
+ * Never trades a higher-priority shop for a lower-priority one.
+ */
+function swapPass(order: number[], matrix: CostMatrix, options: BuildTourOptions): RouteResult {
+  const { endIndex, weights } = options
+  let best = order
+  let bestCost = tourCost(best, matrix, endIndex)
+  const chosen = new Set(best.slice(1))
+  const unused = options.candidates.filter((c) => !chosen.has(c))
+  if (!unused.length) return { order: best, cost: bestCost }
+  let improved = true
+  let guard = 0
+  while (improved && guard++ < 20) {
+    improved = false
+    for (let i = 1; i < best.length; i++) {
+      const out = best[i]
+      const wOut = weights?.get(out) ?? 1
+      const without = [...best.slice(0, i), ...best.slice(i + 1)]
+      for (let u = 0; u < unused.length; u++) {
+        const inc = unused[u]
+        if ((weights?.get(inc) ?? 1) > wOut + EPSILON) continue
+        for (let pos = 1; pos <= without.length; pos++) {
+          const trial = [...without.slice(0, pos), inc, ...without.slice(pos)]
+          const c = tourCost(trial, matrix, endIndex)
+          if (c < bestCost - EPSILON) {
+            best = trial
+            bestCost = c
+            unused[u] = out
+            improved = true
+            break
+          }
+        }
+        if (improved) break
+      }
+      if (improved) break
+    }
+  }
+  return { order: best, cost: bestCost }
+}
+
+function shakeAndPolish(start: RouteResult, matrix: CostMatrix, endIndex: EndIndex): RouteResult {
+  let best = start
+  let seed = 1
+  const rand = (n: number) => {
+    seed = (seed * 16807) % 2147483647
+    return seed % n
+  }
+  const len = best.order.length
+  for (let round = 0; round < 40; round++) {
+    // Double-bridge: cut the stops into four runs A B C D → A C B D.
+    const cuts = [1 + rand(len - 1), 1 + rand(len - 1), 1 + rand(len - 1)].sort((x, y) => x - y)
+    const [i, j, k] = cuts
+    if (i === j || j === k) continue
+    const o = best.order
+    const kicked = [...o.slice(0, i), ...o.slice(j, k), ...o.slice(i, j), ...o.slice(k)]
+    const polished = improveTour(kicked, matrix, endIndex)
+    if (polished.cost < best.cost - EPSILON) best = polished
+  }
+  return best
+}
+
 /**
  * Build with Dijkstra (+ A* when finishing somewhere), compete with
- * cheapest-insertion, then polish. Returns the shorter improved tour.
+ * cheapest-insertion, then polish: 2-opt / Or-opt, swap in better unused
+ * shops, and finally the exact best order for the chosen set.
  */
 export function planRoute(matrix: CostMatrix, options: BuildTourOptions): RouteResult {
   if (options.candidates.length === 0) {
@@ -317,5 +435,23 @@ export function planRoute(matrix: CostMatrix, options: BuildTourOptions): RouteR
     ? { order: insertionSeed, cost: tourCost(insertionSeed, matrix, options.endIndex) }
     : improveTour(insertionSeed, matrix, options.endIndex)
 
-  return improvedD.cost <= improvedI.cost + EPSILON ? improvedD : improvedI
+  let result = improvedD.cost <= improvedI.cost + EPSILON ? improvedD : improvedI
+
+  // Better shops left on the bench? Swap them in, then re-polish.
+  const swapped = swapPass(result.order, matrix, options)
+  if (swapped.cost < result.cost - EPSILON) {
+    result = swapped.order.length <= 2 ? swapped : improveTour(swapped.order, matrix, options.endIndex)
+  }
+
+  // Long days (past exact search): shake the order and re-polish a few dozen
+  // times, keeping only improvements (iterated local search).
+  if (result.order.length - 1 > EXACT_MAX_STOPS) result = shakeAndPolish(result, matrix, options.endIndex)
+
+  // Exact order for the final set (up to 12 stops) — can only match or beat the heuristics.
+  const exact = exactOrder(result.order.slice(1), matrix, options.endIndex)
+  if (exact) {
+    const c = tourCost(exact, matrix, options.endIndex)
+    if (c < result.cost - EPSILON) result = { order: exact, cost: c }
+  }
+  return result
 }

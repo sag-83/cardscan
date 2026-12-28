@@ -112,3 +112,36 @@ export function distanceToPolyline(
 
   return { miles: bestMiles, alongMiles: bestAlong }
 }
+
+/** Compass bearing from a to b, degrees clockwise from north (0–360). */
+export function bearingDegrees(a: GeoPoint, b: GeoPoint): number {
+  const toRad = Math.PI / 180
+  const φ1 = a.lat * toRad
+  const φ2 = b.lat * toRad
+  const Δλ = (b.lng - a.lng) * toRad
+  const y = Math.sin(Δλ) * Math.cos(φ2)
+  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ)
+  return ((Math.atan2(y, x) / toRad) + 360) % 360
+}
+
+/** Smallest angle between two bearings (0–180). */
+export function bearingGap(a: number, b: number): number {
+  const d = Math.abs(((a - b) % 360 + 360) % 360)
+  return d > 180 ? 360 - d : d
+}
+
+/** A "which way am I heading" wedge: everything ahead within ± halfAngle and radius. */
+export interface DirectionCone {
+  center: GeoPoint
+  bearing: number
+  halfAngle: number
+  radiusMiles: number
+}
+
+export function inDirectionCone(p: GeoPoint, cone: DirectionCone): boolean {
+  const miles = distanceBetween(cone.center, p)
+  if (miles > cone.radiusMiles) return false
+  // Right next to you counts whichever way it is.
+  if (miles < 0.25) return true
+  return bearingGap(bearingDegrees(cone.center, p), cone.bearing) <= cone.halfAngle
+}

@@ -76,6 +76,8 @@ export type { TripMapFilter }
 export type TripMapTapMode = 'pick' | 'start' | 'end' | 'via'
 
 const HIGHLIGHT_COLOR = '#007aff'
+/** Phone / tablet finger input (vs. a mouse). */
+const COARSE_POINTER = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
 const START_COLOR = '#30d158'
 const END_COLOR = '#ff453a'
 const VIA_COLOR = '#bf5af2'
@@ -594,6 +596,9 @@ export function TripMapPanel({
 
   useEffect(() => {
     if (!mapEl.current || mapRef.current) return
+    // A fingertip moves a few px during a tap; Leaflet's default (3 px) turned
+    // those taps into tiny drags and swallowed them.
+    if (COARSE_POINTER) (L.Draggable.prototype as unknown as { options: { clickTolerance: number } }).options.clickTolerance = 10
     // Zoom control bottom-right on all sizes — pinch alone was unreliable inside
     // the nested Trips scroll/overflow layout.
     const map = L.map(mapEl.current, {
@@ -626,6 +631,9 @@ export function TripMapPanel({
     map.on('zoomend', onZoom)
     onZoom()
     map.on('moveend', clearInteract)
+    // Every tap / click on the map picks the pin nearest the finger.
+    const onMapTap = (e: L.LeafletMouseEvent) => tapRef.current(e)
+    map.on('click', onMapTap)
 
     // Store-to-visit pins: SVG in their own pane just above the card pins'
     // canvas. (Under it they couldn't be hovered or tapped — a canvas eats
@@ -654,6 +662,7 @@ export function TripMapPanel({
       map.off('zoomend', clearInteract)
       map.off('zoomend', onZoom)
       map.off('moveend', clearInteract)
+      map.off('click', onMapTap)
       map.remove()
       mapRef.current = null
       layerRef.current = null
@@ -750,6 +759,8 @@ export function TripMapPanel({
         // Fading the others while one card is focused stays clearly visible.
         fillOpacity: dimmed ? 0.55 : 1,
         className: 'cs-map-pin',
+        // Touch: the map's nearest-pin tap handler does the picking.
+        interactive: !COARSE_POINTER,
       })
       const tip = isStart
         ? `START · ${pin.label}`
@@ -761,34 +772,6 @@ export function TripMapPanel({
               ? `Day ${dayMeta.dayIndex} · ${pin.label}`
               : pin.label
       marker.bindTooltip(tip, { direction: 'top', opacity: 0.95 })
-      marker.on('click', () => {
-        const mode = tapModeRef.current
-        const h = pickRef.current
-        const pick = toPick(pin)
-        if (mode === 'start' && h.onPickStart) {
-          h.onPickStart(pick)
-          setSelected(null)
-          setQuery('')
-          if (h.expanded) h.onToggleExpand()
-          return
-        }
-        if (mode === 'end' && h.onPickEnd) {
-          h.onPickEnd(pick)
-          setSelected(null)
-          setQuery('')
-          if (h.expanded) h.onToggleExpand()
-          return
-        }
-        if (mode === 'via' && h.onPickVia) {
-          h.onPickVia(pick)
-          // Stay in Add mode so the rep can keep tapping shops.
-          setSelected(null)
-          setQuery('')
-          return
-        }
-        // Tap same pin again → close the action sheet.
-        setSelected((prev) => (prev?.contactId === pin.contactId ? null : pin))
-      })
       marker.addTo(layer)
       bounds.extend([pin.point.lat, pin.point.lng])
     }
@@ -819,6 +802,7 @@ export function TripMapPanel({
         opacity: dimmed ? 0.6 : 1,
         fillColor: isFocus ? '#ff3b30' : LEAD_COLOR,
         fillOpacity: dimmed ? 0.45 : lead.closed ? 0.5 : 0.95,
+        interactive: !COARSE_POINTER,
       })
       const rating = typeof lead.rating === 'number'
         ? `<div style="color:#b26b00;font-weight:700">★ ${lead.rating.toFixed(1)}${lead.reviews ? ` · ${lead.reviews} reviews` : ''}</div>`
@@ -832,11 +816,6 @@ export function TripMapPanel({
       )
       marker.on('mouseover', () => marker.setStyle({ weight: 3, color: isFocus ? '#ff3b30' : '#111' }))
       marker.on('mouseout', () => marker.setStyle({ weight: isFocus ? 3 : 1.5, color: isFocus ? '#ff3b30' : '#fff' }))
-      marker.on('click', () => {
-        setSelected(null)
-        setPlaceFocus(null)
-        setSelectedLead((prev) => (prev?.id === lead.id ? null : lead))
-      })
       marker.addTo(layer)
     }
   }, [showLeads, leadsLeft, zoom, selectedLead])
@@ -1176,6 +1155,77 @@ export function TripMapPanel({
     // Keep the map open when adding stops so the rep can keep tapping.
     if (role !== 'via' && expanded) onToggleExpand()
   }
+
+  /** A card pin was tapped: apply the tap mode, or open / close its sheet. */
+  const tapContactPin = (pin: CustomerMapPin) => {
+    const mode = tapModeRef.current
+    const h = pickRef.current
+    const pick = toPick(pin)
+    setSelectedLead(null)
+    if (mode === 'start' && h.onPickStart) {
+      h.onPickStart(pick)
+      setSelected(null)
+      setQuery('')
+      if (h.expanded) h.onToggleExpand()
+      return
+    }
+    if (mode === 'end' && h.onPickEnd) {
+      h.onPickEnd(pick)
+      setSelected(null)
+      setQuery('')
+      if (h.expanded) h.onToggleExpand()
+      return
+    }
+    if (mode === 'via' && h.onPickVia) {
+      h.onPickVia(pick)
+      // Stay in Add mode so the rep can keep tapping shops.
+      setSelected(null)
+      setQuery('')
+      return
+    }
+    setPlaceFocus(null)
+    // Tap same pin again → close the action sheet.
+    setSelected((prev) => (prev?.contactId === pin.contactId ? null : pin))
+  }
+
+  /**
+   * One handler for every tap on the map: the pin whose centre is nearest the
+   * finger wins (within a fingertip radius), card pin or grey store — so a tap
+   * never opens a neighbour, and small pins are easy to hit.
+   */
+  const handleMapTap = (e: L.LeafletMouseEvent) => {
+    const map = mapRef.current
+    if (!map) return
+    const at = e.containerPoint
+    const reach = COARSE_POINTER ? 26 : 14
+    let best: { d: number; pin?: CustomerMapPin; lead?: StoreLead } | null = null
+    for (const pin of visible) {
+      const pt = map.latLngToContainerPoint([pin.point.lat, pin.point.lng])
+      const d = pt.distanceTo(at)
+      if (d <= reach && (!best || d < best.d)) best = { d, pin }
+    }
+    if (showLeads && leadsLeft) {
+      for (const lead of leadsLeft) {
+        const pt = map.latLngToContainerPoint([lead.lat, lead.lng])
+        // Card pins sit visually on top, so a store needs to be a bit closer to win a tie.
+        const d = pt.distanceTo(at) + 2
+        if (d <= reach && (!best || d < best.d)) best = { d, lead }
+      }
+    }
+    if (best?.pin) { tapContactPin(best.pin); return }
+    if (best?.lead) {
+      const lead = best.lead
+      setSelected(null)
+      setPlaceFocus(null)
+      setSelectedLead((prev) => (prev?.id === lead.id ? null : lead))
+      return
+    }
+    // Tap on empty map: close whatever sheet is open.
+    setSelected(null)
+    setSelectedLead(null)
+  }
+  const tapRef = useRef(handleMapTap)
+  tapRef.current = handleMapTap
 
   const focusPin = (pin: CustomerMapPin) => {
     setSelected((prev) => {

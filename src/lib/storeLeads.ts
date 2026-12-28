@@ -49,9 +49,20 @@ export interface StoreLead {
 
 interface StateLeadCache {
   state: string
-  google?: { fetchedAt: number; complete: boolean; calls: number; leads: StoreLead[] }
+  google?: {
+    fetchedAt: number
+    complete: boolean
+    calls: number
+    leads: StoreLead[]
+    /** Map tiles not searched yet — the next run carries on from here. */
+    pending?: SearchJob[]
+    /** Why the last run stopped early, if it wasn't the user. */
+    lastError?: string
+  }
   osm?: { fetchedAt: number; leads: StoreLead[] }
 }
+
+interface SearchJob { box: Box; depth: number }
 
 /** Google place data may be kept for up to 30 days. */
 const GOOGLE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
@@ -101,7 +112,7 @@ async function writeCache(entry: StateLeadCache): Promise<void> {
 export interface LoadedStateLeads {
   state: string
   leads: StoreLead[]
-  google?: { fetchedAt: number; complete: boolean; calls: number; count: number }
+  google?: { fetchedAt: number; complete: boolean; calls: number; count: number; pending: number; lastError?: string }
   osm?: { fetchedAt: number; count: number }
 }
 
@@ -114,6 +125,7 @@ function combine(entry: StateLeadCache): LoadedStateLeads {
     google: entry.google && {
       fetchedAt: entry.google.fetchedAt, complete: entry.google.complete,
       calls: entry.google.calls, count: entry.google.leads.length,
+      pending: entry.google.pending?.length ?? 0, lastError: entry.google.lastError,
     },
     osm: entry.osm && { fetchedAt: entry.osm.fetchedAt, count: entry.osm.leads.length },
   }
@@ -130,6 +142,49 @@ export async function loadStateLeads(stateRaw: string): Promise<LoadedStateLeads
   }
   if (!entry.google && !entry.osm) return null
   return combine(entry)
+}
+
+// Each state's results are also kept in the cloud (app_settings), so the
+// phone sees what the laptop found without searching again.
+const stateSettingKey = (state: string) => `store_leads_${state}`
+
+function pushStateLeads(entry: StateLeadCache): Promise<boolean> {
+  return saveAppSetting(stateSettingKey(entry.state), entry)
+}
+
+function progressOf(e: StateLeadCache | null | undefined): number {
+  if (!e?.google) return -1
+  // Newer search wins; within one search, the one with more done.
+  return e.google.fetchedAt + e.google.calls
+}
+
+/**
+ * Bring this device up to date with the cloud copy of a state's stores.
+ * Returns the newer data, or null when this device already had the latest.
+ */
+export async function syncStateLeadsFromCloud(stateRaw: string): Promise<LoadedStateLeads | null> {
+  const state = normalizeStateValue(stateRaw)
+  const cloud = await fetchAppSetting<StateLeadCache>(stateSettingKey(state))
+  const local = await readCache(state)
+  if (!cloud || cloud.state !== state) {
+    // Nothing in the cloud yet — share what this device has.
+    if (local) void pushStateLeads(local)
+    return null
+  }
+  const merged: StateLeadCache = { state }
+  const gNewer = progressOf(cloud) > progressOf(local)
+  merged.google = gNewer ? cloud.google : local?.google
+  const oCloud = cloud.osm?.fetchedAt ?? -1
+  const oLocal = local?.osm?.fetchedAt ?? -1
+  merged.osm = oCloud > oLocal ? cloud.osm : local?.osm
+  const changed = gNewer || oCloud > oLocal
+  if (!changed) {
+    if (progressOf(local) > progressOf(cloud) || oLocal > oCloud) void pushStateLeads(local!)
+    return null
+  }
+  if (merged.google && Date.now() - merged.google.fetchedAt > GOOGLE_MAX_AGE_MS) delete merged.google
+  await writeCache(merged)
+  return merged.google || merged.osm ? combine(merged) : null
 }
 
 /** States with shops saved on this device. */
@@ -280,17 +335,133 @@ async function googleSearchBox(Place: any, box: Box): Promise<StoreLead[]> {
   return ((res?.places ?? []) as GPlace[]).map(fromGoogle).filter((x): x is StoreLead => Boolean(x))
 }
 
-// Running count of searches this month, so the user can see Google usage.
-const USAGE_KEY = 'cs_places_search_usage_v1'
-function monthKey() { return new Date().toISOString().slice(0, 7) }
-export function placesUsageThisMonth(): number {
-  try {
-    const u = JSON.parse(localStorage.getItem(USAGE_KEY) || '{}')
-    return u.month === monthKey() ? Number(u.calls) || 0 : 0
-  } catch { return 0 }
+// ─── Google usage this month (all devices) and the user's limit ──────────
+
+interface UsageRecord {
+  month: string
+  /** Monthly cap on store searches the app may use. */
+  limit: number
+  /** Per device, so two phones never double-count or overwrite each other. */
+  byDevice: Record<string, { searches: number; details: number }>
 }
-function bumpPlacesUsage(n: number) {
-  try { localStorage.setItem(USAGE_KEY, JSON.stringify({ month: monthKey(), calls: placesUsageThisMonth() + n })) } catch { /* ignore */ }
+
+export const DEFAULT_SEARCH_LIMIT = 1000
+const USAGE_KEY = 'cs_places_usage_v2'
+const USAGE_SETTING = 'places_usage'
+const USAGE_EVENT = 'cs-places-usage'
+function monthKey() { return new Date().toISOString().slice(0, 7) }
+
+function deviceId(): string {
+  try {
+    let id = localStorage.getItem('cs_device_id_v1')
+    if (!id) {
+      id = Math.random().toString(36).slice(2, 10)
+      localStorage.setItem('cs_device_id_v1', id)
+    }
+    return id
+  } catch {
+    return 'this-device'
+  }
+}
+
+function readUsage(): UsageRecord {
+  try {
+    const u = JSON.parse(localStorage.getItem(USAGE_KEY) || 'null') as UsageRecord | null
+    if (!u) {
+      // Carry over the first version's count (one number per device).
+      const old = JSON.parse(localStorage.getItem('cs_places_search_usage_v1') || 'null') as { month?: string; calls?: number } | null
+      if (old?.month === monthKey() && Number(old.calls) > 0) {
+        return { month: monthKey(), limit: DEFAULT_SEARCH_LIMIT, byDevice: { [deviceId()]: { searches: Number(old.calls), details: 0 } } }
+      }
+    }
+    if (u && u.month === monthKey()) return { month: u.month, limit: u.limit || DEFAULT_SEARCH_LIMIT, byDevice: u.byDevice ?? {} }
+    return { month: monthKey(), limit: u?.limit || DEFAULT_SEARCH_LIMIT, byDevice: {} }
+  } catch {
+    return { month: monthKey(), limit: DEFAULT_SEARCH_LIMIT, byDevice: {} }
+  }
+}
+
+function mergeUsage(a: UsageRecord, b: UsageRecord | null): UsageRecord {
+  if (!b || b.month !== a.month) return a
+  const byDevice = { ...a.byDevice }
+  for (const [id, v] of Object.entries(b.byDevice ?? {})) {
+    const mine = byDevice[id]
+    byDevice[id] = {
+      searches: Math.max(mine?.searches ?? 0, v?.searches ?? 0),
+      details: Math.max(mine?.details ?? 0, v?.details ?? 0),
+    }
+  }
+  return { month: a.month, limit: a.limit, byDevice }
+}
+
+let usagePushTimer: ReturnType<typeof setTimeout> | null = null
+function writeUsage(next: UsageRecord, push = true) {
+  try { localStorage.setItem(USAGE_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+  window.dispatchEvent(new Event(USAGE_EVENT))
+  if (!push) return
+  if (usagePushTimer) clearTimeout(usagePushTimer)
+  usagePushTimer = setTimeout(() => {
+    void (async () => {
+      const cloud = await fetchAppSetting<UsageRecord>(USAGE_SETTING)
+      const merged = mergeUsage(readUsage(), cloud)
+      writeUsage(merged, false)
+      void saveAppSetting(USAGE_SETTING, merged)
+    })()
+  }, 3000)
+}
+
+function bumpUsage(kind: 'searches' | 'details', n: number) {
+  const u = readUsage()
+  const id = deviceId()
+  const mine = u.byDevice[id] ?? { searches: 0, details: 0 }
+  writeUsage({ ...u, byDevice: { ...u.byDevice, [id]: { ...mine, [kind]: mine[kind] + n } } })
+}
+function bumpPlacesUsage(n: number) { bumpUsage('searches', n) }
+
+export interface PlacesUsage {
+  /** Store searches this month, every device together. */
+  searches: number
+  /** Store details (photos / hours) opened this month. */
+  details: number
+  limit: number
+  left: number
+}
+
+export function placesUsage(): PlacesUsage {
+  const u = readUsage()
+  let searches = 0
+  let details = 0
+  for (const v of Object.values(u.byDevice)) { searches += v.searches; details += v.details }
+  return { searches, details, limit: u.limit, left: Math.max(0, u.limit - searches) }
+}
+export function placesUsageThisMonth(): number { return placesUsage().searches }
+export function placesSearchesLeft(): number { return placesUsage().left }
+
+export function setPlacesSearchLimit(limit: number) {
+  const u = readUsage()
+  writeUsage({ ...u, limit: Math.max(1, Math.round(limit)) })
+  void saveAppSetting(USAGE_SETTING, { ...readUsage() })
+}
+
+/** Live usage numbers for the UI. */
+export function usePlacesUsage(): PlacesUsage {
+  const [u, setU] = useState(placesUsage)
+  useEffect(() => {
+    const sync = () => setU(placesUsage())
+    window.addEventListener(USAGE_EVENT, sync)
+    return () => window.removeEventListener(USAGE_EVENT, sync)
+  }, [])
+  return u
+}
+
+/** Pick up the other devices' counts (and the shared limit). */
+export async function syncPlacesUsage(): Promise<void> {
+  const cloud = await fetchAppSetting<UsageRecord>(USAGE_SETTING)
+  if (!cloud) return
+  const local = readUsage()
+  const merged = mergeUsage(local, cloud)
+  if (cloud.limit && cloud.limit !== local.limit) merged.limit = cloud.limit
+  writeUsage(merged, false)
 }
 
 export interface FetchProgress {
@@ -316,8 +487,15 @@ function leadInState(lead: StoreLead, state: string, rings: Ring[]): boolean {
  * Every jewelry store Google lists in the state. Tiles that come back full
  * (20) are split in four and searched again, down to ~400 m squares. A full
  * tile with nothing in this state (Manhattan next to NJ) isn't split.
+ *
+ * Progress is saved as it goes: a run that stops (Stop, the 600-search cap,
+ * an error, closing the app) keeps every store found and the tiles still to
+ * do, and the next run continues from there. `fresh` starts over.
  */
-export async function fetchGoogleLeads(stateRaw: string, opts: FetchOptions = {}): Promise<LoadedStateLeads> {
+export async function fetchGoogleLeads(
+  stateRaw: string,
+  opts: FetchOptions & { fresh?: boolean } = {},
+): Promise<LoadedStateLeads> {
   const state = normalizeStateValue(stateRaw)
   if (!mapsKeyAvailable()) throw new Error('Add your Google Maps key in Settings first.')
   const area = await stateArea(state)
@@ -325,44 +503,72 @@ export async function fetchGoogleLeads(stateRaw: string, opts: FetchOptions = {}
   const Place = await placeClass()
   const maxCalls = opts.maxCalls ?? 600
 
-  // Start from ~0.5° tiles that touch the state.
-  const startRows = Math.max(1, Math.ceil((area.box.north - area.box.south) / 0.5))
-  const startCols = Math.max(1, Math.ceil((area.box.east - area.box.west) / 0.5))
-  const queue: Array<{ box: Box; depth: number }> = []
-  for (let r = 0; r < startRows; r++) {
-    for (let c = 0; c < startCols; c++) {
-      const box: Box = {
-        south: area.box.south + ((area.box.north - area.box.south) * r) / startRows,
-        north: area.box.south + ((area.box.north - area.box.south) * (r + 1)) / startRows,
-        west: area.box.west + ((area.box.east - area.box.west) * c) / startCols,
-        east: area.box.west + ((area.box.east - area.box.west) * (c + 1)) / startCols,
-      }
-      if (boxTouchesState(box, area.rings)) queue.push({ box, depth: 0 })
-    }
+  const entry: StateLeadCache = (await readCache(state)) ?? { state }
+  const prior = entry.google
+  const resuming = !opts.fresh && prior && !prior.complete && (prior.pending?.length ?? 0) > 0
+    && Date.now() - prior.fetchedAt < GOOGLE_MAX_AGE_MS
+
+  const queue: SearchJob[] = []
+  const found = new Map<string, StoreLead>()
+  let totalCalls = 0
+  // A run saved before progress was kept (no `pending`): rebuild the to-do
+  // list offline instead of paying for the same searches again.
+  const legacy = !opts.fresh && prior && !prior.complete && prior.pending === undefined
+    && Date.now() - prior.fetchedAt < GOOGLE_MAX_AGE_MS
+  if (legacy) {
+    queue.push(...replayPending(startTiles(area), prior!.leads, prior!.calls, area.rings))
+    for (const l of prior!.leads) found.set(l.id, l)
+    totalCalls = prior!.calls
+  } else if (resuming) {
+    queue.push(...prior!.pending!)
+    for (const l of prior!.leads) found.set(l.id, l)
+    totalCalls = prior!.calls
+  } else {
+    queue.push(...startTiles(area))
   }
 
-  const found = new Map<string, StoreLead>()
-  let calls = 0
-  let complete = true
+  const inFlight = new Set<SearchJob>()
+  let runCalls = 0
+  let halted = false
   let firstError: Error | null = null
-  const report = (label: string) => opts.onProgress?.({ calls, found: found.size, pending: queue.length, label })
+  const fetchedAt = resuming || legacy ? prior!.fetchedAt : Date.now()
+  const report = () => opts.onProgress?.({
+    calls: totalCalls, found: found.size, pending: queue.length + inFlight.size, label: 'Searching Google…',
+  })
+  const snapshot = (): StateLeadCache['google'] => {
+    const pending = [...inFlight, ...queue]
+    return {
+      fetchedAt, calls: totalCalls, leads: [...found.values()],
+      complete: pending.length === 0, pending,
+      lastError: firstError ? humanGoogleError(firstError).message : undefined,
+    }
+  }
+  const persist = async (cloud = false) => {
+    entry.google = snapshot()
+    await writeCache(entry)
+    if (cloud) void pushStateLeads(entry)
+  }
 
   const worker = async () => {
-    while (queue.length) {
-      if (opts.signal?.aborted) { complete = false; return }
-      if (calls >= maxCalls) { complete = false; return }
+    while (queue.length && !halted) {
+      if (opts.signal?.aborted || runCalls >= maxCalls) return
       const job = queue.shift()!
-      calls++
+      inFlight.add(job)
+      runCalls++
+      totalCalls++
       let hits: StoreLead[]
       try {
         hits = await googleSearchBox(Place, job.box)
       } catch (err) {
-        // Key / API problems fail every call — stop at once and say why.
-        firstError = err instanceof Error ? err : new Error(String(err))
-        complete = false
-        queue.length = 0
+        // Key / quota problems fail every call — stop, keep this tile for next time.
+        firstError ??= err instanceof Error ? err : new Error(String(err))
+        halted = true
+        totalCalls--
+        inFlight.delete(job)
+        queue.unshift(job)
         return
       }
+      inFlight.delete(job)
       let inState = 0
       for (const h of hits) {
         if (!leadInState(h, state, area.rings)) continue
@@ -374,17 +580,57 @@ export async function fetchGoogleLeads(stateRaw: string, opts: FetchOptions = {}
           if (boxTouchesState(child, area.rings)) queue.push({ box: child, depth: job.depth + 1 })
         }
       }
-      report('Searching Google…')
+      report()
+      if (runCalls % 25 === 0) void persist(runCalls % 100 === 0)
     }
   }
-  report('Searching Google…')
+  report()
   await Promise.all([worker(), worker(), worker()])
+  await persist(true)
   if (firstError && !found.size) throw humanGoogleError(firstError)
-
-  const entry = (await readCache(state)) ?? { state }
-  entry.google = { fetchedAt: Date.now(), complete: complete && !firstError, calls, leads: [...found.values()] }
-  await writeCache(entry)
   return combine(entry)
+}
+
+/** ~0.5° tiles covering the state's box that touch the state. */
+function startTiles(area: { box: Box; rings: Ring[] }): SearchJob[] {
+  const rows = Math.max(1, Math.ceil((area.box.north - area.box.south) / 0.5))
+  const cols = Math.max(1, Math.ceil((area.box.east - area.box.west) / 0.5))
+  const out: SearchJob[] = []
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const box: Box = {
+        south: area.box.south + ((area.box.north - area.box.south) * r) / rows,
+        north: area.box.south + ((area.box.north - area.box.south) * (r + 1)) / rows,
+        west: area.box.west + ((area.box.east - area.box.west) * c) / cols,
+        east: area.box.west + ((area.box.east - area.box.west) * (c + 1)) / cols,
+      }
+      if (boxTouchesState(box, area.rings)) out.push({ box, depth: 0 })
+    }
+  }
+  return out
+}
+
+/**
+ * Re-walk the search order for the first `calls` tiles, using the stores
+ * already found to tell which tiles came back full (20+ inside → it was
+ * split). Whatever is left in the queue is what the old run never reached.
+ */
+function replayPending(start: SearchJob[], leads: StoreLead[], calls: number, rings: Ring[]): SearchJob[] {
+  const queue = [...start]
+  const inside = (b: Box) => {
+    let n = 0
+    for (const l of leads) if (l.lat >= b.south && l.lat <= b.north && l.lng >= b.west && l.lng <= b.east) n++
+    return n
+  }
+  for (let done = 0; done < calls && queue.length; done++) {
+    const job = queue.shift()!
+    if (inside(job.box) >= MAX_PER_SEARCH && job.depth < 8) {
+      for (const child of splitBox(job.box)) {
+        if (boxTouchesState(child, rings)) queue.push({ box: child, depth: job.depth + 1 })
+      }
+    }
+  }
+  return queue
 }
 
 function humanGoogleError(err: Error): Error {
@@ -455,6 +701,7 @@ export async function fetchOsmLeads(stateRaw: string, signal?: AbortSignal): Pro
   const entry = (await readCache(state)) ?? { state }
   entry.osm = { fetchedAt: Date.now(), leads }
   await writeCache(entry)
+  void pushStateLeads(entry)
   return combine(entry)
 }
 
@@ -734,4 +981,50 @@ export async function syncMapsKeyFromCloud(): Promise<void> {
 
 export function saveMapsKeyToCloud(key: string): Promise<boolean> {
   return saveAppSetting(MAPS_KEY_SETTING, key.trim())
+}
+
+// ─── One store's Google details (only when tapped) ───────────────────────
+
+export interface LeadPhoto { url: string; by?: string; byUrl?: string }
+export interface LeadDetails {
+  photos: LeadPhoto[]
+  /** "Monday: 10:00 AM – 7:00 PM", … */
+  hours: string[]
+  openNow?: boolean
+  summary?: string
+}
+
+const detailsCache = new Map<string, Promise<LeadDetails | null>>()
+
+/** Photos + opening hours for a Google store. Kept in memory only. */
+export function fetchLeadDetails(lead: StoreLead): Promise<LeadDetails | null> {
+  if (lead.source !== 'google') return Promise.resolve(null)
+  const hit = detailsCache.get(lead.id)
+  if (hit) return hit
+  const job = (async () => {
+    try {
+      const Place = await placeClass()
+      const place = new Place({ id: lead.id.slice(2) })
+      await place.fetchFields({ fields: ['photos', 'regularOpeningHours', 'editorialSummary'] })
+      bumpUsage('details', 1)
+      const photos: LeadPhoto[] = ((place.photos ?? []) as any[]).slice(0, 4).map((ph) => ({
+        url: ph.getURI({ maxHeight: 320 }),
+        by: ph.authorAttributions?.[0]?.displayName,
+        byUrl: ph.authorAttributions?.[0]?.uri,
+      }))
+      let openNow: boolean | undefined
+      try { openNow = typeof place.isOpen === 'function' ? await place.isOpen() : undefined } catch { /* no hours */ }
+      return {
+        photos,
+        hours: (place.regularOpeningHours?.weekdayDescriptions ?? []) as string[],
+        openNow: typeof openNow === 'boolean' ? openNow : undefined,
+        summary: place.editorialSummary || undefined,
+      }
+    } catch {
+      detailsCache.delete(lead.id)
+      return null
+    }
+  })()
+  detailsCache.set(lead.id, job)
+  return job
 }

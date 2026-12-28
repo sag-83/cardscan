@@ -58,6 +58,9 @@ import {
   loadStateLeads,
   undismissLead,
   useLeadUserState,
+  placesSearchesLeft,
+  syncStateLeadsFromCloud,
+  usePlacesUsage,
   type FetchProgress,
   type LeadSource,
   type LoadedStateLeads,
@@ -179,7 +182,7 @@ export function TripMapPanel({
   const mapRef = useRef<L.Map | null>(null)
   const layerRef = useRef<L.LayerGroup | null>(null)
   const leadLayerRef = useRef<L.LayerGroup | null>(null)
-  const leadRendererRef = useRef<L.Canvas | null>(null)
+  const leadRendererRef = useRef<L.SVG | null>(null)
   /** Top-most layer: the big marker on whatever was just searched / tapped. */
   const focusLayerRef = useRef<L.LayerGroup | null>(null)
   const routeLayerRef = useRef<L.LayerGroup | null>(null)
@@ -374,6 +377,7 @@ export function TripMapPanel({
   const mapsApiKey = useStore((s) => s.mapsApiKey)
   const hasMapsKey = useMemo(() => mapsKeyAvailable() || Boolean(mapsApiKey.trim()), [mapsApiKey])
   const leadUser = useLeadUserState()
+  const placesUsage = usePlacesUsage()
   const [showLeads, setShowLeads] = useState(() => localStorage.getItem('cs_trip_show_leads_v1') === '1')
   const [leadsOpen, setLeadsOpen] = useState(false)
   const [leadState, setLeadState] = useState(() => (
@@ -390,7 +394,14 @@ export function TripMapPanel({
     let cancelled = false
     try { localStorage.setItem('cs_trip_leads_state_v1', leadState) } catch { /* ignore */ }
     setLeadError('')
-    void loadStateLeads(leadState).then((d) => { if (!cancelled) setLeadData(d) })
+    void (async () => {
+      const local = await loadStateLeads(leadState)
+      if (cancelled) return
+      setLeadData(local)
+      // Another device may have searched further — take its results.
+      const newer = await syncStateLeadsFromCloud(leadState).catch(() => null)
+      if (!cancelled && newer && !leadAbortRef.current) setLeadData(newer)
+    })()
     return () => { cancelled = true }
   }, [leadState])
   useEffect(() => () => leadAbortRef.current?.abort(), [])
@@ -431,10 +442,20 @@ export function TripMapPanel({
       .slice(0, 5)
   }, [query, leadsLeft])
 
-  const runLeadFetch = async (source: LeadSource) => {
-    if (source === 'google' && leadData?.google?.complete) {
-      const ok = window.confirm(`Search Google again for ${leadState}? That uses about ${leadData.google.calls} Google searches.`)
+  const runLeadFetch = async (source: LeadSource, fresh = false) => {
+    const g = leadData?.google
+    if (source === 'google' && g && (fresh || g.complete)) {
+      const ok = window.confirm(
+        `Start ${leadState} over from scratch? That throws away the saved search and uses about ${Math.max(g.calls, 100)} Google searches again.`
+          + '\n\nStores you already have stay hidden either way.',
+      )
       if (!ok) return
+      fresh = true
+    }
+    const left = placesSearchesLeft()
+    if (source === 'google' && left <= 0) {
+      setLeadError('This month\'s Google search limit is used up. Raise it in Settings → Google Maps, or wait for next month.')
+      return
     }
     leadAbortRef.current?.abort()
     const controller = new AbortController()
@@ -444,19 +465,26 @@ export function TripMapPanel({
     try {
       const next = source === 'google'
         ? await fetchGoogleLeads(leadState, {
+            fresh,
             signal: controller.signal,
+            maxCalls: Math.min(600, left),
             onProgress: (progress) => setLeadBusy({ source, progress }),
           })
         : await fetchOsmLeads(leadState, controller.signal)
       setLeadData(next)
       setShowLeads(true)
-      if (source === 'google' && !next.google?.complete && !controller.signal.aborted) {
-        setLeadError('Google search stopped before finishing — tap Search Google again to finish the state.')
+      if (source === 'google' && !next.google?.complete && !controller.signal.aborted && !next.google?.lastError) {
+        setLeadError(placesSearchesLeft() <= 0
+          ? 'Stopped at this month\'s search limit. Everything found so far is saved.'
+          : `Paused after this batch — ${next.google?.pending ?? 0} areas left. Tap Continue to carry on; nothing is searched twice.`)
       }
     } catch (err) {
       if (!controller.signal.aborted) setLeadError(err instanceof Error ? err.message : String(err))
     } finally {
-      if (leadAbortRef.current === controller) setLeadBusy(null)
+      if (leadAbortRef.current === controller) {
+        leadAbortRef.current = null
+        setLeadBusy(null)
+      }
     }
   }
 
@@ -558,9 +586,12 @@ export function TripMapPanel({
     onZoom()
     map.on('moveend', clearInteract)
 
-    // Store-to-visit pins live in their own pane under the card pins.
-    map.createPane('csLeads').style.zIndex = '390'
-    leadRendererRef.current = L.canvas({ pane: 'csLeads' })
+    // Store-to-visit pins: SVG in their own pane just above the card pins'
+    // canvas. (Under it they couldn't be hovered or tapped — a canvas eats
+    // every mouse event over the whole map.) SVG only catches events on the
+    // dots themselves, so card pins underneath still work.
+    map.createPane('csLeads').style.zIndex = '450'
+    leadRendererRef.current = L.svg({ pane: 'csLeads' })
     leadLayerRef.current = L.layerGroup().addTo(map)
     layerRef.current = L.layerGroup().addTo(map)
     routeLayerRef.current = L.layerGroup().addTo(map)
@@ -738,16 +769,28 @@ export function TripMapPanel({
     const grow = zoom >= 15 ? 3 : zoom >= 12 ? 2 : zoom >= 9 ? 1 : 0
     for (const lead of leadsLeft) {
       const isFocus = selectedLead?.id === lead.id
+      const dimmed = Boolean(selectedLead) && !isFocus
       const marker = L.circleMarker([lead.lat, lead.lng], {
         renderer: leadRendererRef.current ?? undefined,
-        radius: (isFocus ? 9 : 5.5) + grow,
-        color: '#fff',
-        weight: 1.5,
-        fillColor: LEAD_COLOR,
-        fillOpacity: lead.closed ? 0.5 : 0.95,
-        className: 'cs-map-pin',
+        radius: (isFocus ? 10 : 6) + grow,
+        color: isFocus ? '#ff3b30' : '#fff',
+        weight: isFocus ? 3 : 1.5,
+        opacity: dimmed ? 0.6 : 1,
+        fillColor: isFocus ? '#ff3b30' : LEAD_COLOR,
+        fillOpacity: dimmed ? 0.45 : lead.closed ? 0.5 : 0.95,
       })
-      marker.bindTooltip(`To visit · ${lead.name}`, { direction: 'top', opacity: 0.95 })
+      const rating = typeof lead.rating === 'number'
+        ? `<div style="color:#b26b00;font-weight:700">★ ${lead.rating.toFixed(1)}${lead.reviews ? ` · ${lead.reviews} reviews` : ''}</div>`
+        : ''
+      const where = lead.city || lead.address
+      marker.bindTooltip(
+        `<div style="font-weight:800">${escapeHtml(lead.name)}</div>${rating}`
+          + `<div style="color:#666">Not visited yet${where ? ` · ${escapeHtml(where)}` : ''}</div>`
+          + '<div style="color:#888;font-size:11px">Click for photos, hours & actions</div>',
+        { direction: 'top', opacity: 0.97, offset: [0, -4] },
+      )
+      marker.on('mouseover', () => marker.setStyle({ weight: 3, color: isFocus ? '#ff3b30' : '#111' }))
+      marker.on('mouseout', () => marker.setStyle({ weight: isFocus ? 3 : 1.5, color: isFocus ? '#ff3b30' : '#fff' }))
       marker.on('click', () => {
         setSelected(null)
         setPlaceFocus(null)
@@ -1411,8 +1454,9 @@ export function TripMapPanel({
           busy={leadBusy}
           error={leadError}
           hasKey={hasMapsKey}
+          usage={placesUsage}
           compact={compact}
-          onGoogle={() => void runLeadFetch('google')}
+          onGoogle={(fresh) => void runLeadFetch('google', fresh)}
           onOsm={() => void runLeadFetch('osm')}
           onStop={() => leadAbortRef.current?.abort()}
           onDownload={() => leadStats && downloadLeadsCsv(leadStats.left, leadState)}
@@ -1864,6 +1908,10 @@ function actionBtn(primary: boolean): CSSProperties {
     fontSize: 12, fontWeight: 800,
     display: 'inline-flex', alignItems: 'center', gap: 5,
   }
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!))
 }
 
 /** Keyframes for the searched-spot pulse (Leaflet markers live outside React). */

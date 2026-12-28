@@ -145,7 +145,7 @@ export async function pullAndMergeFromCloud(store: CloudSyncStore): Promise<{
     .then((m) => m.syncScannerProfilesFromCloud())
     .catch(() => {})
   void import('./storeLeads')
-    .then((m) => Promise.all([m.syncLeadUserState(), m.syncMapsKeyFromCloud()]))
+    .then((m) => Promise.all([m.syncLeadUserState(), m.syncMapsKeyFromCloud(), m.syncPlacesUsage()]))
     .catch(() => {})
 
   await reconcileInvoiceDeletions(cloudInvoices.map((i) => i.id))

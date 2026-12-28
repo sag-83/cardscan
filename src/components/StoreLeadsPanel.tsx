@@ -1,7 +1,7 @@
-import type { CSSProperties } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { Download, ExternalLink, Loader2, Navigation, Phone, Plus, ScanLine, X } from 'lucide-react'
 import { CODE_TO_NAME } from '../lib/mapBoundaries'
-import type { FetchProgress, LeadSource, LoadedStateLeads, StoreLead } from '../lib/storeLeads'
+import { fetchLeadDetails, type PlacesUsage, type FetchProgress, type LeadDetails, type LeadSource, type LoadedStateLeads, type StoreLead } from '../lib/storeLeads'
 
 export const LEAD_COLOR = '#4b5563'
 
@@ -21,7 +21,7 @@ function when(ts: number): string {
 
 /** Trips map → "Stores to visit": pick a state, load its shops, see what's left, export. */
 export function StoreLeadsPanel({
-  state, onStateChange, data, stats, busy, error, hasKey, compact,
+  state, onStateChange, data, stats, busy, error, hasKey, usage, compact,
   onGoogle, onOsm, onStop, onDownload, onUnhide, onClose,
 }: {
   state: string
@@ -31,8 +31,10 @@ export function StoreLeadsPanel({
   busy: { source: LeadSource; progress?: FetchProgress } | null
   error: string
   hasKey: boolean
+  usage: PlacesUsage
   compact?: boolean
-  onGoogle: () => void
+  /** fresh = start the state over instead of continuing. */
+  onGoogle: (fresh: boolean) => void
   onOsm: () => void
   onStop: () => void
   onDownload: () => void
@@ -40,6 +42,8 @@ export function StoreLeadsPanel({
   onClose: () => void
 }) {
   const p = busy?.progress
+  const g = data?.google
+  const unfinished = Boolean(g && !g.complete)
   return (
     <div style={{
       flexShrink: 0, maxHeight: compact ? 230 : 280, overflowY: 'auto',
@@ -66,6 +70,8 @@ export function StoreLeadsPanel({
         </button>
       </div>
 
+      {hasKey && <UsageMeter usage={usage} />}
+
       {busy ? (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: 700, color: 'var(--text2)' }}>
           <Loader2 className="size-4 animate-spin shrink-0" style={{ color: 'var(--accent)' }} aria-hidden />
@@ -80,13 +86,22 @@ export function StoreLeadsPanel({
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           <button
             type="button"
-            onClick={onGoogle}
+            onClick={() => onGoogle(false)}
             disabled={!hasKey}
-            title={hasKey ? 'Find every jewelry store Google lists in this state' : 'Add a Google Maps key in Settings first'}
+            title={hasKey
+              ? (unfinished ? 'Carry on from where the last search stopped — stores already found are kept' : 'Find every jewelry store Google lists in this state')
+              : 'Add a Google Maps key in Settings first'}
             style={{ ...btn(true), opacity: hasKey ? 1 : 0.5 }}
           >
-            {data?.google ? 'Search Google again' : 'Search Google'}
+            {unfinished
+              ? `Continue Google search${g?.pending ? ` (${g.pending} areas left)` : ''}`
+              : g ? 'Refresh from Google' : 'Search Google'}
           </button>
+          {unfinished && hasKey && (
+            <button type="button" onClick={() => onGoogle(true)} style={{ ...btn(false), color: 'var(--text3)' }}>
+              Start over
+            </button>
+          )}
           <button type="button" onClick={onOsm} style={btn(false)}>
             {data?.osm ? 'Reload free map shops' : 'Free: OpenStreetMap shops'}
           </button>
@@ -96,6 +111,15 @@ export function StoreLeadsPanel({
               Excel ({stats.left.length})
             </button>
           )}
+        </div>
+      )}
+
+      {!busy && unfinished && g?.lastError && !error && (
+        <div style={{
+          padding: '8px 10px', borderRadius: 8, fontSize: 12, fontWeight: 650, lineHeight: 1.4,
+          background: 'var(--chip-danger-bg)', color: 'var(--chip-danger-fg)',
+        }}>
+          Last search stopped: {g.lastError}
         </div>
       )}
 
@@ -117,8 +141,8 @@ export function StoreLeadsPanel({
             <> · {stats.dismissed} hidden (<button type="button" onClick={onUnhide} style={linkBtn}>show again</button>)</>
           )}
           <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 2 }}>
-            {data?.google && <>Google: {data.google.count} stores, {when(data.google.fetchedAt)}
-              {!data.google.complete && ' (stopped early — search again to finish)'}. </>}
+            {g && <>Google: {g.count} stores, {when(g.fetchedAt)}
+              {unfinished ? ` — not finished, ${g.calls} searches so far. Continue picks up where it stopped` : ` — whole state done (${g.calls} searches)`}. </>}
             {data?.osm && <>OpenStreetMap: {data.osm.count}, {when(data.osm.fetchedAt)}. </>}
             Grey pins on the map are stores not in your cards yet.
           </div>
@@ -134,6 +158,27 @@ export function StoreLeadsPanel({
   )
 }
 
+/** "312 of 1,000 Google searches used this month · 688 left" with a bar. */
+export function UsageMeter({ usage }: { usage: PlacesUsage }) {
+  const pct = Math.min(100, (usage.searches / Math.max(1, usage.limit)) * 100)
+  const tone = pct >= 100 ? '#ff3b30' : pct >= 80 ? '#ff9500' : '#34c759'
+  return (
+    <div title="Counted on all your devices. Change the limit in Settings → Google Maps.">
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 11.5, fontWeight: 700, color: 'var(--text2)' }}>
+        <span>Google searches this month: <b style={{ color: 'var(--text)' }}>{usage.searches.toLocaleString()}</b> of {usage.limit.toLocaleString()}</span>
+        <span style={{ color: tone }}>{usage.left.toLocaleString()} left</span>
+      </div>
+      <div style={{ height: 6, borderRadius: 99, background: 'var(--bg3)', marginTop: 4, overflow: 'hidden' }}>
+        <div style={{ width: `${pct}%`, height: '100%', background: tone, transition: 'width .3s' }} />
+      </div>
+      <div style={{ fontSize: 10.5, color: 'var(--text3)', marginTop: 3 }}>
+        Each run uses up to {Math.min(600, usage.left)} searches, then pauses — Continue carries on without repeating any.
+        {usage.details > 0 && ` Store details opened: ${usage.details}.`}
+      </div>
+    </div>
+  )
+}
+
 /** Bottom sheet for a tapped grey store pin. */
 export function LeadSheet({
   lead, onScan, onAdd, onDismiss, onClose,
@@ -144,11 +189,24 @@ export function LeadSheet({
   onDismiss: () => void
   onClose: () => void
 }) {
+  const [details, setDetails] = useState<LeadDetails | null | 'loading'>(lead.source === 'google' ? 'loading' : null)
+  const [allHours, setAllHours] = useState(false)
+  useEffect(() => {
+    let alive = true
+    setAllHours(false)
+    if (lead.source !== 'google') { setDetails(null); return }
+    setDetails('loading')
+    void fetchLeadDetails(lead).then((d) => { if (alive) setDetails(d) })
+    return () => { alive = false }
+  }, [lead])
+  const info = details && details !== 'loading' ? details : null
+  const today = info?.hours.length ? info.hours[(new Date().getDay() + 6) % 7] : ''
   const dir = `https://www.google.com/maps/dir/?api=1&destination=${lead.lat},${lead.lng}`
     + (lead.source === 'google' ? `&destination_place_id=${encodeURIComponent(lead.id.slice(2))}` : '')
   return (
     <div style={{
       position: 'absolute', left: 10, right: 10, bottom: 10, zIndex: 500,
+      maxWidth: 620, maxHeight: '70%', overflowY: 'auto',
       background: 'var(--bg2)', borderRadius: 14, padding: 12,
       border: `1.5px solid ${LEAD_COLOR}`, boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
     }}>
@@ -170,6 +228,61 @@ export function LeadSheet({
           <X className="size-3.5" aria-hidden />
         </button>
       </div>
+      {details === 'loading' && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8, fontSize: 11.5, color: 'var(--text3)' }}>
+          <Loader2 className="size-3.5 animate-spin" aria-hidden /> Loading photos and hours from Google…
+        </div>
+      )}
+      {info && info.photos.length > 0 && (
+        <div style={{ display: 'flex', gap: 6, marginTop: 8, overflowX: 'auto' }}>
+          {info.photos.map((ph, i) => (
+            <a
+              key={i}
+              href={lead.mapsUrl || dir}
+              target="_blank"
+              rel="noreferrer"
+              title={ph.by ? `Photo: ${ph.by}` : 'Open in Google Maps'}
+              style={{ flexShrink: 0, position: 'relative', display: 'block' }}
+            >
+              <img
+                src={ph.url}
+                alt={`${lead.name} photo ${i + 1}`}
+                loading="lazy"
+                style={{ height: 96, width: 'auto', maxWidth: 170, borderRadius: 8, objectFit: 'cover', display: 'block', background: 'var(--bg3)' }}
+              />
+              {ph.by && (
+                <span style={{
+                  position: 'absolute', left: 4, bottom: 4, right: 4, fontSize: 9, color: '#fff',
+                  textShadow: '0 1px 2px rgba(0,0,0,.8)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                }}>
+                  {ph.by}
+                </span>
+              )}
+            </a>
+          ))}
+        </div>
+      )}
+      {info && (info.hours.length > 0 || info.summary) && (
+        <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text2)', lineHeight: 1.45 }}>
+          {info.summary && <div style={{ marginBottom: 3 }}>{info.summary}</div>}
+          {info.hours.length > 0 && (
+            <div>
+              {typeof info.openNow === 'boolean' && (
+                <b style={{ color: info.openNow ? '#34c759' : 'var(--chip-danger-fg)' }}>
+                  {info.openNow ? 'Open now' : 'Closed now'}{' · '}
+                </b>
+              )}
+              {allHours
+                ? info.hours.map((h) => <div key={h}>{h}</div>)
+                : <>Today: {today.replace(/^[^:]+:\s*/, '')}</>}
+              {' '}
+              <button type="button" onClick={() => setAllHours((v) => !v)} style={linkBtn}>
+                {allHours ? 'less' : 'all hours'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
         <button type="button" onClick={onScan} style={btn(true)}>
           <ScanLine className="size-3.5 shrink-0" aria-hidden />

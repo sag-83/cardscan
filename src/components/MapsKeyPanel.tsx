@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from 'react'
 import { useStore } from '../store/useStore'
-import { saveMapsKeyToCloud, placesUsageThisMonth } from '../lib/storeLeads'
+import { saveMapsKeyToCloud, setPlacesSearchLimit, usePlacesUsage } from '../lib/storeLeads'
+import { UsageMeter } from './StoreLeadsPanel'
 
 /** Settings → Google Maps key: used by Trips → Stores to visit (and shop hours). */
 export function MapsKeyPanel() {
@@ -10,7 +11,8 @@ export function MapsKeyPanel() {
   const [draft, setDraft] = useState(mapsApiKey)
   const [show, setShow] = useState(false)
   const dirty = draft.trim() !== mapsApiKey.trim()
-  const used = placesUsageThisMonth()
+  const usage = usePlacesUsage()
+  const [limitDraft, setLimitDraft] = useState(String(usage.limit))
 
   const save = async () => {
     const key = draft.trim()
@@ -52,8 +54,42 @@ export function MapsKeyPanel() {
         Used by Trips → <b>Stores to visit</b> to find every jewelry store in a state. The key needs
         <b> Places API (New)</b> and <b>Maps JavaScript API</b> turned on, and should be limited to this
         app's web address in Google Cloud.
-        {mapsApiKey && <> Google searches this month on this device: <b>{used}</b>.</>}
       </div>
+      {mapsApiKey && (
+        <>
+          <UsageMeter usage={usage} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <label htmlFor="places-limit" style={{ fontSize: 12.5, color: 'var(--text2)', fontWeight: 700 }}>
+              Monthly search limit
+            </label>
+            <input
+              id="places-limit"
+              type="number"
+              min={1}
+              step={100}
+              value={limitDraft}
+              onChange={(e) => setLimitDraft(e.target.value)}
+              style={{ ...inputStyle, flex: '0 0 110px', fontFamily: 'inherit', padding: '8px 10px' }}
+            />
+            {Number(limitDraft) > 0 && Number(limitDraft) !== usage.limit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPlacesSearchLimit(Number(limitDraft))
+                  showToast(`Limit set to ${Number(limitDraft).toLocaleString()} searches a month`)
+                }}
+                style={smallBtn(true)}
+              >
+                Save limit
+              </button>
+            )}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text3)', lineHeight: 1.5 }}>
+            The app stops searching when this many store searches have been used this month, on all your
+            devices together. Set it to stay inside Google's free monthly allowance for your account.
+          </div>
+        </>
+      )}
     </div>
   )
 }

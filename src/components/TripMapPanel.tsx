@@ -160,6 +160,8 @@ interface Props {
   direction?: TripMapDirection | null
   /** Open this Google store's card (a trip stop was tapped). */
   focusLeadRequest?: { id: string; state: string; n: number } | null
+  /** Bump to zoom back out to every pin (e.g. after deleting a trip). */
+  fitAllToken?: number
 }
 
 function toPick(pin: CustomerMapPin): TripMapPick {
@@ -197,6 +199,7 @@ export function TripMapPanel({
   onEditHome,
   direction = null,
   focusLeadRequest = null,
+  fitAllToken = 0,
 }: Props) {
   const { theme, toggle: toggleTheme } = useTheme()
   // Phone turned sideways (rotation lock off): map only, full screen. A corner
@@ -938,6 +941,19 @@ export function TripMapPanel({
       map.fitBounds(poly.getBounds().pad(0.08), { animate: true })
     }
   }, [cone])
+
+  // Trip deleted: close any open sheet and show the whole map again.
+  useEffect(() => {
+    if (!fitAllToken) return
+    setSelected(null)
+    setSelectedLead(null)
+    const map = mapRef.current
+    if (!map) return
+    const b = L.latLngBounds([])
+    for (const p of pins) b.extend([p.point.lat, p.point.lng])
+    if (b.isValid()) map.fitBounds(b.pad(0.08), { maxZoom: 11, animate: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitAllToken])
 
   // A Google stop was tapped in the trip list: open its store card.
   const pendingLeadRef = useRef<string | null>(null)

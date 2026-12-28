@@ -930,6 +930,25 @@ export function TripScreen() {
     void run({ reuseLast: true, excluded: next, quiet: true })
   }
 
+  /** Throw the planned trip away so the map is clean again (logged visits stay in History). */
+  const [fitAllToken, setFitAllToken] = useState(0)
+  const deleteTrip = () => {
+    if (!confirm('Delete this trip from the map? Visits you logged stay in History.')) return
+    abortRef.current?.abort()
+    setPlan(null)
+    setSavedItinerary(null)
+    setDismissedIds([])
+    setExcluded([])
+    setManualStops([])
+    setLastRun(null)
+    setHeading('any')
+    setLeadFocus(null)
+    setError('')
+    setSetupOpen(true)
+    setFitAllToken((n) => n + 1)
+    showToast('Trip deleted — map cleared')
+  }
+
   const restoreRemoved = () => {
     setExcluded([])
     void run({ reuseLast: true, excluded: [] })
@@ -1164,6 +1183,7 @@ export function TripScreen() {
               }
             : null}
           focusLeadRequest={leadFocus}
+          fitAllToken={fitAllToken}
           routeFitToken={savedItinerary?.id ?? (plan ? `day:${plan.stops.map((s) => s.contact.id).join(',')}` : '')}
           boundaryFilter={{ state: filterState, city: filterCity, area: filterArea }}
           homePlace={home}
@@ -1930,10 +1950,7 @@ export function TripScreen() {
       {savedItinerary && !working && (
         <ItineraryView
           itinerary={savedItinerary}
-          onDismiss={() => {
-            setSavedItinerary(null)
-            setDismissedIds([])
-          }}
+          onDismiss={deleteTrip}
           onOpenContact={openStop}
           onReorderStop={(dayIndex, fromIndex, toIndex) => {
             setSavedItinerary(reorderDayStops(savedItinerary, dayIndex, fromIndex, toIndex))
@@ -1983,6 +2000,7 @@ export function TripScreen() {
             void run({ reuseLast: true })
           }}
           onCopy={() => void copyPlan()}
+          onDelete={deleteTrip}
           onLogVisits={() => setConfirmOpen(true)}
         />
       )}
@@ -2179,15 +2197,16 @@ function ItineraryView({
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); onDismiss() }}
-            aria-label="Close trip"
+            aria-label="Delete trip"
             style={{
-              border: 'none', background: 'var(--bg3)', borderRadius: 99,
-              width: 40, height: 40, cursor: 'pointer', color: 'var(--text3)',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              flexShrink: 0, touchAction: 'manipulation',
+              border: '1px solid var(--chip-danger-fg)', background: 'transparent', borderRadius: 99,
+              height: 36, padding: '0 12px', cursor: 'pointer', color: 'var(--chip-danger-fg)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5,
+              flexShrink: 0, touchAction: 'manipulation', fontSize: 12, fontWeight: 750,
             }}
           >
-            <X className="size-4" aria-hidden />
+            <Trash2 className="size-3.5" aria-hidden />
+            Delete trip
           </button>
         </div>
       </div>
@@ -2405,7 +2424,7 @@ function ItineraryView({
 }
 
 function PlanView({
-  plan, excludedCount, busy, onOpenContact, onRemoveStop, onRestoreRemoved, onReplan, onCopy, onLogVisits,
+  plan, excludedCount, busy, onOpenContact, onRemoveStop, onRestoreRemoved, onReplan, onCopy, onLogVisits, onDelete,
 }: {
   plan: TripPlan
   excludedCount: number
@@ -2416,6 +2435,7 @@ function PlanView({
   onReplan: () => void
   onCopy: () => void
   onLogVisits: () => void
+  onDelete: () => void
 }) {
   const mapsLinks = useMemo(() => buildMapsLinks(plan), [plan])
   const dayMinutes = plan.driveMinutes + plan.visitMinutes
@@ -2508,6 +2528,14 @@ function PlanView({
             Restore {excludedCount} removed
           </button>
         )}
+        <button
+          type="button"
+          onClick={onDelete}
+          style={{ ...secondaryButtonStyle(), color: 'var(--chip-danger-fg)', borderColor: 'var(--chip-danger-fg)' }}
+        >
+          <Trash2 className="size-3.5 shrink-0" aria-hidden />
+          Delete trip
+        </button>
       </div>
 
       <SectionLabel>The route</SectionLabel>

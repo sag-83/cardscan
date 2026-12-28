@@ -24,6 +24,8 @@ import { NavBar } from './components/NavBar'
 import { Sidebar, SIDEBAR_WIDTH } from './components/Sidebar'
 import { useIsDesktop } from './hooks/useIsDesktop'
 import { Toast } from './components/Toast'
+import { UpdateBanner } from './components/UpdateBanner'
+import { checkForUpdate, takeUpdateResult } from './lib/appUpdate'
 import { ScrollToTopButton } from './components/ScrollToTopButton'
 import { ContactDetail, DETAIL_PANEL_WIDTH } from './components/ContactDetail'
 import { EditModal } from './components/modals/EditModal'
@@ -82,33 +84,25 @@ export default function App() {
     return () => window.clearTimeout(t)
   }, [activeScreen, isDesktop, tripsNavOpen])
 
+  // New-build check. (It used to look for /assets/index-*.js, but the build
+  // names the entry main-*.js, so it never fired.)
+  const [updateReady, setUpdateReady] = useState(false)
   useEffect(() => {
     if (!isUnlocked) return
 
-    const currentAsset = document
-      .querySelector('script[src*="/assets/index-"]')
-      ?.getAttribute('src')
-      ?.trim()
-
-    if (!currentAsset) return
+    // Just reloaded from "Update now" / Settings: say whether it worked.
+    const result = takeUpdateResult()
+    if (result === 'updated') showToast('✓ Updated to the latest version', 3500)
+    else if (result === 'unchanged') {
+      showToast('Still on the same version — the newest one may still be publishing. Try again in a minute, or close the app fully and reopen it.', 6500)
+    }
 
     const checkForNewBuild = async () => {
-      try {
-        const res = await fetch(`/index.html?t=${Date.now()}`, { cache: 'no-store' })
-        const html = await res.text()
-        const match = html.match(/src="(\/assets\/index-[^"]+\.js)"/)
-        const latestAsset = match?.[1]?.trim()
-        if (!latestAsset || latestAsset === currentAsset) return
-        if (notifiedBuildRef.current === latestAsset) return
-        notifiedBuildRef.current = latestAsset
-        showToast('New app version available. Open Settings to refresh.')
-        const shouldReload = window.confirm('A new version is available. Reload now?')
-        if (shouldReload) {
-          window.location.replace(`${window.location.pathname}?v=${Date.now()}`)
-        }
-      } catch {
-        // Ignore transient network errors.
-      }
+      const check = await checkForUpdate()
+      if (check.status !== 'available') return
+      if (notifiedBuildRef.current === check.latest) return
+      notifiedBuildRef.current = check.latest
+      setUpdateReady(true)
     }
 
     const intervalId = window.setInterval(checkForNewBuild, BUILD_CHECK_INTERVAL_MS)
@@ -398,6 +392,7 @@ export default function App() {
 
       {/* Global overlays — rendered outside the max-width container */}
       <Toast />
+      {updateReady && <UpdateBanner onLater={() => setUpdateReady(false)} />}
       <ScrollToTopButton />
       <ContactDetail />
       <EditModal />

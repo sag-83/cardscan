@@ -43,6 +43,7 @@ import {
   saveInvoiceSynced,
 } from '../../lib/invoiceSync'
 import { pullAndMergeFromCloud } from '../../lib/cloudSync'
+import { applyUpdate, checkForUpdate, currentBuildLabel } from '../../lib/appUpdate'
 import { backupToJSON, restoreFromJSON } from '../../lib/export'
 import { dedupeContacts, normalizeContact, deriveInstagramFromNotes } from '../../lib/utils'
 import { deriveSocialMediaFromNotes } from '../../lib/socialPlatforms'
@@ -283,8 +284,31 @@ export function SettingsScreen() {
     }
   }
 
-  const handleRefreshApp = () => {
-    window.location.replace(`${window.location.pathname}?v=${Date.now()}`)
+  // Check → tell the user what happened → update only if there's something newer.
+  const [updateState, setUpdateState] = useState<'idle' | 'checking' | 'updating' | 'latest' | 'offline'>('idle')
+  const handleRefreshApp = async () => {
+    if (updateState === 'checking' || updateState === 'updating') return
+    setUpdateState('checking')
+    const check = await checkForUpdate()
+    if (check.status === 'available') {
+      setUpdateState('updating')
+      showToast('New version found — updating…')
+      await applyUpdate()
+      return
+    }
+    if (check.status === 'offline') {
+      setUpdateState('offline')
+      showToast('Couldn\'t reach the server — check your internet and try again', 4000)
+      return
+    }
+    if (check.status === 'unknown') {
+      // Dev build / odd response: a plain reload is the best we can do.
+      setUpdateState('updating')
+      await applyUpdate()
+      return
+    }
+    setUpdateState('latest')
+    showToast('✓ You\'re on the latest version', 3000)
   }
 
   const handleBackfillSocialMedia = async () => {
@@ -700,10 +724,40 @@ export function SettingsScreen() {
           <div style={{ color: 'var(--accent)', display: 'flex' }}><Download size={18} strokeWidth={2} aria-hidden /></div>
         </div>
         <Divider />
-        <div onClick={handleRefreshApp} style={{ ...rowStyle, cursor: 'pointer' }}>
-          <div style={{ flex: 1, fontSize: 15 }}>Refresh to Latest Version</div>
-          <div style={{ color: 'var(--accent)', display: 'flex' }}><RefreshCw size={18} strokeWidth={2} aria-hidden /></div>
-        </div>
+        <button
+          type="button"
+          onClick={() => void handleRefreshApp()}
+          disabled={updateState === 'checking' || updateState === 'updating'}
+          className="active:opacity-60"
+          style={{
+            ...rowStyle, cursor: 'pointer', width: '100%', textAlign: 'left',
+            border: 'none', background: 'transparent', color: 'var(--text)', font: 'inherit',
+          }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 15 }}>
+              {updateState === 'checking' ? 'Checking for a new version…'
+                : updateState === 'updating' ? 'Updating — reloading the app…'
+                  : 'Refresh to Latest Version'}
+            </div>
+            <div style={{
+              fontSize: 11.5, marginTop: 2,
+              color: updateState === 'latest' ? '#34c759' : updateState === 'offline' ? '#ff3b30' : 'var(--text3)',
+              fontWeight: updateState === 'latest' || updateState === 'offline' ? 700 : 400,
+            }}>
+              {updateState === 'latest' ? '✓ Up to date — checked just now'
+                : updateState === 'offline' ? 'Couldn’t check — no connection'
+                  : `This version: ${currentBuildLabel()}`}
+            </div>
+          </div>
+          <div style={{ color: 'var(--accent)', display: 'flex' }}>
+            {updateState === 'checking' || updateState === 'updating'
+              ? <RefreshCw size={18} strokeWidth={2} className="animate-spin" aria-hidden />
+              : updateState === 'latest'
+                ? <Check size={18} strokeWidth={2.5} color="#34c759" aria-hidden />
+                : <RefreshCw size={18} strokeWidth={2} aria-hidden />}
+          </div>
+        </button>
         <Divider />
         <div onClick={handleNormalizeNow} style={{ ...rowStyle, cursor: 'pointer' }}>
           <div style={{ flex: 1, fontSize: 15 }}>Normalize Existing Data Now (ALL CAPS + dedupe + fix state names)</div>

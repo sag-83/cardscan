@@ -21,6 +21,7 @@ import { getStateBounds } from './stateBounds'
 import { findStateFeature, loadUsStatesGeoJson } from './mapBoundaries'
 import { loadGooglePlacesLibrary, mapsKeyAvailable } from './storeHours'
 import { fetchAppSetting, saveAppSetting } from './supabase'
+import { isChainStore } from './chainStores'
 import { countGoogleCall, googleCallAllowed, googleCallsLeft } from './googleUsage'
 
 export type LeadSource = 'google' | 'osm'
@@ -113,6 +114,8 @@ async function writeCache(entry: StateLeadCache): Promise<void> {
 export interface LoadedStateLeads {
   state: string
   leads: StoreLead[]
+  /** Big chains / brand / department stores left out (Kay, Jared, Michael Kors, Macy's…). */
+  chains: number
   google?: { fetchedAt: number; complete: boolean; calls: number; count: number; pending: number; lastError?: string }
   osm?: { fetchedAt: number; count: number }
 }
@@ -120,9 +123,14 @@ export interface LoadedStateLeads {
 function combine(entry: StateLeadCache): LoadedStateLeads {
   const google = entry.google?.leads ?? []
   const osm = (entry.osm?.leads ?? []).filter((o) => !google.some((g) => sameShop(g, o)))
+  // Filtered here — every list (map, search, trips, Excel) and already-saved
+  // searches get it without searching again. The saved data itself is kept.
+  const all = [...google, ...osm]
+  const leads = all.filter((l) => !isChainStore(l.name))
   return {
     state: entry.state,
-    leads: [...google, ...osm],
+    leads,
+    chains: all.length - leads.length,
     google: entry.google && {
       fetchedAt: entry.google.fetchedAt, complete: entry.google.complete,
       calls: entry.google.calls, count: entry.google.leads.length,

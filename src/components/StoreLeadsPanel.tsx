@@ -11,6 +11,8 @@ export interface LeadStats {
   covered: number
   closed: number
   dismissed: number
+  /** Kay, Jared, Michael Kors, Macy's… never shown. */
+  chains?: number
   left: StoreLead[]
 }
 
@@ -139,6 +141,7 @@ export function StoreLeadsPanel({
           <b style={{ color: 'var(--text)' }}>{stats.left.length} left to visit</b>
           {' · '}{stats.total} stores found · {stats.covered} already in your cards
           {stats.closed > 0 && ` · ${stats.closed} closed`}
+          {(stats.chains ?? 0) > 0 && ` · ${stats.chains} chain / brand stores left out`}
           {stats.dismissed > 0 && (
             <> · {stats.dismissed} hidden (<button type="button" onClick={onUnhide} style={linkBtn}>show again</button>)</>
           )}

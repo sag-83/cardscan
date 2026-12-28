@@ -483,7 +483,7 @@ export function TripMapPanel({
       if (l.closed === 'permanent') { closed++; continue }
       left.push(l)
     }
-    return { total: leadData.leads.length, covered, closed, dismissed, left }
+    return { total: leadData.leads.length, covered, closed, dismissed, chains: leadData.chains, left }
   }, [leadData, coverIndex, leadUser.dismissed])
   const leadsLeft = leadStats?.left
   // A store that just got its card drops off the map, so close its sheet.

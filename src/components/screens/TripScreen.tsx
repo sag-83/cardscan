@@ -107,6 +107,7 @@ import {
 } from '../../lib/storeLeads'
 import { getCachedPinPoint, getVirtualPin, registerVirtualPins } from '../../lib/customerMapPins'
 import { useLiveLocation } from '../../hooks/useLiveLocation'
+import { isChainStore } from '../../lib/chainStores'
 
 /** Which stores a plan may use: your cards, the grey Google stores, or both. */
 type StoreSource = 'cards' | 'both' | 'google'
@@ -456,6 +457,23 @@ export function TripScreen() {
     || savedItinerary?.days.some((d) => d.stops.some((st) => isLeadContactId(st.contactId))),
   )
   const needLeads = storeSource !== 'cards' || planHasLeadStops
+
+  // Trips planned before the chain filter: drop Kay / Jared / Michael Kors… stops.
+  useEffect(() => {
+    const isChainStop = (id: string, name: string) => isLeadContactId(id) && isChainStore(name)
+    if (savedItinerary?.days.some((d) => d.stops.some((st) => isChainStop(st.contactId, st.company || st.name)))) {
+      setSavedItinerary({
+        ...savedItinerary,
+        days: savedItinerary.days.map((d) => ({
+          ...d,
+          stops: d.stops.filter((st) => !isChainStop(st.contactId, st.company || st.name)),
+        })),
+      })
+    }
+    if (plan?.stops.some((st) => isChainStop(st.contact.id, st.contact.company))) {
+      setPlan({ ...plan, stops: plan.stops.filter((st) => !isChainStop(st.contact.id, st.contact.company)) })
+    }
+  }, [savedItinerary, plan, setSavedItinerary])
   useEffect(() => {
     if (!needLeads) return
     let cancelled = false

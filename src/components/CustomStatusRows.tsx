@@ -101,9 +101,11 @@ export function CustomStatusRows({ contact }: { contact: Contact }) {
       setDraft('')
       setAddError('')
       setAdding(false)
-      showToast(res.reused
-        ? `“${res.label}” added to this card`
-        : `Created “${res.label}” — other cards can add it from + Add status`)
+      showToast(res.synced === false
+        ? `Created “${res.label}” on this device only — Supabase didn’t save it (check the app_settings table). It retries on next sync.`
+        : res.reused
+          ? `“${res.label}” added to this card`
+          : `Created “${res.label}” — other cards can add it from + Add status`, res.synced === false ? 7000 : undefined)
       await saveCard(res.contact)
     } finally {
       setBusy(false)

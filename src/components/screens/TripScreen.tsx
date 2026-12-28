@@ -107,7 +107,7 @@ import {
 } from '../../lib/storeLeads'
 import { getCachedPinPoint, getVirtualPin, registerVirtualPins } from '../../lib/customerMapPins'
 import { useLiveLocation } from '../../hooks/useLiveLocation'
-import { isChainStore } from '../../lib/chainStores'
+import { isUnwantedStore } from '../../lib/chainStores'
 
 /** Which stores a plan may use: your cards, the grey Google stores, or both. */
 type StoreSource = 'cards' | 'both' | 'google'
@@ -460,7 +460,7 @@ export function TripScreen() {
 
   // Trips planned before the chain filter: drop Kay / Jared / Michael Kors… stops.
   useEffect(() => {
-    const isChainStop = (id: string, name: string) => isLeadContactId(id) && isChainStore(name)
+    const isChainStop = (id: string, name: string) => isLeadContactId(id) && isUnwantedStore(name)
     if (savedItinerary?.days.some((d) => d.stops.some((st) => isChainStop(st.contactId, st.company || st.name)))) {
       setSavedItinerary({
         ...savedItinerary,

@@ -887,6 +887,8 @@ export async function fetchCustomStatusListFromDB(): Promise<CustomStatusList | 
     statuses: Array.isArray(value.statuses) ? value.statuses : [],
     deleted: Array.isArray(value.deleted) ? value.deleted.map(String) : [],
     updated_at: String(value.updated_at ?? ''),
+    // Deleted / restored built-in statuses were dropped here, so other devices never saw them.
+    builtIns: value.builtIns && typeof value.builtIns === 'object' ? value.builtIns : {},
   }
 }
 

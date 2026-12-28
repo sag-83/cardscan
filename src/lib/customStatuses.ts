@@ -265,6 +265,8 @@ export async function addStatusToCard(contact: Contact, rawLabel: string): Promi
   label: string
   reused: boolean
   error?: string
+  /** False when a brand-new status couldn't be saved to Supabase (kept on this device, retried at next sync). */
+  synced?: boolean
 }> {
   const label = rawLabel.trim().replace(/\s+/g, ' ')
   if (!label) return { contact: null, label, reused: false, error: 'Type a name for the status.' }
@@ -283,16 +285,18 @@ export async function addStatusToCard(contact: Contact, rawLabel: string): Promi
   const existing = state.customStatusList.statuses.find((s) => labelKey(s.label) === key)
   let statusId = existing?.id
   let finalLabel = existing?.label ?? label
+  let synced = true
   if (!statusId) {
     const created = await addCustomStatus(label)
     if (!created.status) return { contact: null, label, reused: false, error: created.error }
     statusId = created.status.id
     finalLabel = created.status.label
+    synced = created.synced
   }
   const patch: Partial<Contact> = {
     hidden_statuses: hidden.filter((id) => id !== statusId),
     custom_statuses: [...new Set([...(contact.custom_statuses ?? []), statusId])],
   }
   state.updateContact(contact.id, patch)
-  return { contact: { ...contact, ...patch }, label: finalLabel, reused: Boolean(existing) }
+  return { contact: { ...contact, ...patch }, label: finalLabel, reused: Boolean(existing), synced }
 }

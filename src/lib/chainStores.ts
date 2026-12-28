@@ -61,7 +61,7 @@ const CHAIN_RE = new RegExp(
 )
 
 /** Words that turn a brand name into an independent shop ("Rolex repair", "Kay's Jewelry & Repair"). */
-const NOT_A_CHAIN = /\b(repair|repairs|watch repair|pawn shop|authorized|official rolex retailer)\b/
+const NOT_A_CHAIN = /\b(repair|repairs|watch repair|authorized|official rolex retailer)\b/
 
 /**
  * True for big chains / brand / department stores. Short one-word brands
@@ -78,4 +78,35 @@ export function isChainStore(name: string): boolean {
   // Single short words must lead the name (avoids "Maria Kay Designs").
   if (!hit.includes(' ') && hit.length <= 6) return n === hit || n.startsWith(`${hit} `)
   return true
+}
+
+/**
+ * Businesses Google files under "jewelry store" that aren't a retail
+ * jewelry shop to sell to: casting / manufacturing / refining, trade
+ * suppliers, gold buyers and pawn, beads & crafts, piercing / permanent
+ * jewelry studios, costume / fashion accessories, labs and appraisers.
+ */
+const NOT_A_SHOP = new RegExp(`(?:^| )(?:${[
+  'casting', 'castings', 'caster', 'casters', 'cast', 'foundry', 'manufacturing', 'manufacturer', 'manufacturers',
+  'mfg', 'mfr', 'factory', 'refinery', 'refiners', 'refining', 'smelting', 'assay', 'assayers', 'plating',
+  'polishing', 'polishers', 'setting service', 'stone setting', 'model making', 'cad cam', 'cad design', '3d printing',
+  'findings', 'supplies', 'supply', 'supplier', 'suppliers', 'tools', 'tool', 'equipment', 'packaging', 'displays',
+  'display', 'wholesale', 'wholesaler', 'wholesalers', 'distributor', 'distributors', 'importer', 'importers',
+  'exporter', 'exporters', 'trading', 'trade only', 'b2b', 'diamond cutters', 'cutting works', 'lapidary',
+  'we buy gold', 'cash for gold', 'gold buyers', 'gold buyer', 'buy gold', 'pawn', 'pawnshop', 'pawn shop', 'pawnbroker',
+  'pawnbrokers', 'coin', 'coins', 'bullion', 'precious metals', 'scrap',
+  'beads', 'bead', 'beading', 'crafts', 'craft', 'hobby',
+  'piercing', 'piercings', 'tattoo', 'body jewelry', 'permanent jewelry', 'permanent bracelets', 'grillz', 'grills',
+  'costume jewelry', 'fashion jewelry', 'fashion accessories', 'accessories', 'boutique and gifts', 'gift shop', 'gifts',
+  'laboratory', 'gemological', 'gem lab', 'appraisal', 'appraisals', 'appraiser', 'appraisers', 'engraving', 'trophies',
+  'trophy', 'school', 'academy', 'institute', 'studio space',
+].map(normName).sort((a, b) => b.length - a.length).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?: |$)`)
+
+export function isNotARetailShop(name: string): boolean {
+  return NOT_A_SHOP.test(normName(name))
+}
+
+/** Left out of "stores to visit": chains/brands and non-shop businesses. */
+export function isUnwantedStore(name: string): boolean {
+  return isChainStore(name) || isNotARetailShop(name)
 }

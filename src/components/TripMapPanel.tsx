@@ -13,6 +13,8 @@ import {
   Flag,
   Plus,
   Search,
+  Eye,
+  EyeOff,
   LocateFixed,
   Sun,
   X,
@@ -80,6 +82,8 @@ export type TripMapTapMode = 'pick' | 'start' | 'end' | 'via'
 const HIGHLIGHT_COLOR = '#007aff'
 /** Phone / tablet finger input (vs. a mouse). */
 const COARSE_POINTER = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+/** Laptop / desktop: a mouse and a wide window (the business card opens beside the map). */
+const DESKTOP_POINTER = !COARSE_POINTER && typeof window !== 'undefined' && window.matchMedia?.('(min-width: 900px)').matches
 const START_COLOR = '#30d158'
 const END_COLOR = '#ff453a'
 const VIA_COLOR = '#bf5af2'
@@ -304,6 +308,9 @@ export function TripMapPanel({
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const detailContactId = useStore((s) => s.detailContactId)
+  const setDetailContactId = useStore((s) => s.setDetailContactId)
+  const selectedIdRef = useRef<string | null>(null)
+  selectedIdRef.current = selected?.contactId ?? null
 
   // Re-resolve when the contact set or anyone's address changes — not on every
   // store tick (visited flags, etc.) which would abort mid-geocode forever.
@@ -434,6 +441,8 @@ export function TripMapPanel({
   const placesUsage = useGoogleUsage()
   // Grey pins show by default whenever a state has been searched (any device).
   const [showLeads, setShowLeads] = useState(() => localStorage.getItem('cs_trip_show_leads_v1') !== '0')
+  /** Grey dots draw on "All" and on the "Stores to visit" chip — not under Customers, Goods shown, … */
+  const leadsShown = showLeads && (filter === 'all' || filter === 'leads')
   const [leadsOpen, setLeadsOpen] = useState(false)
   const [leadState, setLeadState] = useState(() => (
     localStorage.getItem('cs_trip_leads_state_v1') || normalizeStateValue(boundaryFilter.state) || 'NJ'
@@ -752,6 +761,19 @@ export function TripMapPanel({
     return () => window.clearTimeout(t)
   }, [expanded, fill, active, compact, detailContactId, mapOnly, isPhoneLandscape])
 
+  // Any size change (menu folding away, card panel opening) → redraw tiles to fit.
+  useEffect(() => {
+    const el = mapEl.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    let t = 0
+    const ro = new ResizeObserver(() => {
+      window.clearTimeout(t)
+      t = window.setTimeout(() => mapRef.current?.invalidateSize({ pan: false }), 60)
+    })
+    ro.observe(el)
+    return () => { ro.disconnect(); window.clearTimeout(t) }
+  }, [])
+
   const focusId = focusTarget?.contactId
 
   const dayColorByContact = useMemo(() => {
@@ -847,7 +869,7 @@ export function TripMapPanel({
     const layer = leadLayerRef.current
     if (!layer) return
     layer.clearLayers()
-    if (!showLeads || !leadsLeft?.length) return
+    if (!leadsShown || !leadsLeft?.length) return
     const grow = zoom >= 15 ? 3 : zoom >= 12 ? 2 : zoom >= 9 ? 1 : 0
     let leadFocus: L.CircleMarker | null = null
     for (const lead of leadsLeft) {
@@ -880,7 +902,7 @@ export function TripMapPanel({
       if (isFocus) leadFocus = marker
     }
     leadFocus?.bringToFront()
-  }, [showLeads, leadsLeft, zoom, selectedLead, cone, dayColorByContact])
+  }, [leadsShown, leadsLeft, zoom, selectedLead, cone, dayColorByContact])
 
   // Big pulsing pin + name on the focused spot, above everything else.
   useEffect(() => {
@@ -1325,7 +1347,10 @@ export function TripMapPanel({
     }
     setPlaceFocus(null)
     // Tap same pin again → close the action sheet.
-    setSelected((prev) => (prev?.contactId === pin.contactId ? null : pin))
+    const again = selectedIdRef.current === pin.contactId
+    setSelected(again ? null : pin)
+    // Laptop: the business card opens on the right with the pick, and closes with it.
+    if (DESKTOP_POINTER) setDetailContactId(again ? null : pin.contactId)
   }
 
   /**
@@ -1344,8 +1369,9 @@ export function TripMapPanel({
       const d = pt.distanceTo(at)
       if (d <= reach && (!best || d < best.d)) best = { d, pin }
     }
-    if (showLeads && leadsLeft) {
+    if (leadsShown && leadsLeft) {
       for (const lead of leadsLeft) {
+        if (cone && !inDirectionCone(lead, cone) && selectedLead?.id !== lead.id) continue
         const pt = map.latLngToContainerPoint([lead.lat, lead.lng])
         // Card pins sit visually on top, so a store needs to be a bit closer to win a tie.
         const d = pt.distanceTo(at) + 2
@@ -1355,12 +1381,15 @@ export function TripMapPanel({
     if (best?.pin) { tapContactPin(best.pin); return }
     if (best?.lead) {
       const lead = best.lead
+      // A store not visited yet has no business card to show.
+      if (DESKTOP_POINTER) setDetailContactId(null)
       setSelected(null)
       setPlaceFocus(null)
       setSelectedLead((prev) => (prev?.id === lead.id ? null : lead))
       return
     }
     // Tap on empty map: close whatever sheet is open.
+    if (DESKTOP_POINTER && selectedIdRef.current) setDetailContactId(null)
     setSelected(null)
     setSelectedLead(null)
   }
@@ -1555,27 +1584,55 @@ export function TripMapPanel({
           compact={compact}
           onClick={() => onFilterChange(filter === 'prospect' ? 'all' : 'prospect')}
         />
-        <FilterChip
-          active={showLeads}
-          label={leadStats
-            ? (compact ? `To visit ${leadStats.left.length}` : `Stores to visit · ${leadState} (${leadStats.left.length})`)
-            : (compact ? 'To visit' : 'Stores to visit')}
-          title="Every jewelry store in a state that isn't in your cards yet"
-          color={LEAD_COLOR}
-          compact={compact}
-          onClick={() => {
-            if (!showLeads) {
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+          <FilterChip
+            active={filter === 'leads'}
+            label={leadStats
+              ? (compact ? `To visit ${leadStats.left.length}` : `Stores to visit · ${leadState} (${leadStats.left.length})`)
+              : (compact ? 'To visit' : 'Stores to visit')}
+            title="Only the grey stores you've never visited (none of your cards). Tap again for everything."
+            color={LEAD_COLOR}
+            compact={compact}
+            onClick={() => {
+              if (!leadStats) {
+                // Nothing searched yet: open the panel to pick a state.
+                setShowLeads(true)
+                setLeadsOpen(true)
+                return
+              }
+              if (filter === 'leads') {
+                onFilterChange('all')
+                return
+              }
               setShowLeads(true)
-              setLeadsOpen(true)
-            } else if (!leadsOpen) {
-              setLeadsOpen(true)
-            } else {
-              setShowLeads(false)
-              setLeadsOpen(false)
-              setSelectedLead(null)
-            }
-          }}
-        />
+              setSelected(null)
+              onFilterChange('leads')
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showLeads
+              setShowLeads(next)
+              if (!next) {
+                setSelectedLead(null)
+                setLeadsOpen(false)
+                if (filter === 'leads') onFilterChange('all')
+              }
+            }}
+            aria-label={showLeads ? 'Hide grey stores' : 'Show grey stores'}
+            title={showLeads ? 'Grey stores on — tap to hide them' : 'Grey stores off — tap to show them'}
+            style={{
+              width: compact ? 24 : 28, height: compact ? 24 : 28, borderRadius: 99, flexShrink: 0, cursor: 'pointer',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              border: `1px solid ${showLeads ? LEAD_COLOR : 'var(--border)'}`,
+              background: showLeads ? 'var(--bg3)' : 'transparent',
+              color: showLeads ? 'var(--text)' : 'var(--text3)',
+            }}
+          >
+            {showLeads ? <Eye className="size-3.5" aria-hidden /> : <EyeOff className="size-3.5" aria-hidden />}
+          </button>
+        </span>
         {(liveChips.length > 0 || allStatuses.length > 0) && (
           <span
             aria-hidden

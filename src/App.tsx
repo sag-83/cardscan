@@ -52,6 +52,14 @@ const BUILD_CHECK_INTERVAL_MS = 60_000
 export default function App() {
   const isDesktop = useIsDesktop()
   const activeScreen = useStore((s) => s.activeScreen)
+  // Laptop Trips: the left menu folds away after a moment so the map gets the room.
+  const navAutoHide = isDesktop && activeScreen === 'trips'
+  const [navTucked, setNavTucked] = useState(false)
+  useEffect(() => {
+    if (!navAutoHide) { setNavTucked(false); return }
+    const t = window.setTimeout(() => setNavTucked(true), 2500)
+    return () => window.clearTimeout(t)
+  }, [navAutoHide])
   const detailContactId = useStore((s) => s.detailContactId)
   const sbUrl = useStore((s) => s.sbUrl)
   const sbKey = useStore((s) => s.sbKey)
@@ -303,18 +311,19 @@ export default function App() {
   // whole app and leaves a large lopsided gap on wide monitors.
   const detailPanelOpen = isDesktop && !!detailContactId
 
+
   return (
     <>
-      {isDesktop && <Sidebar />}
+      {isDesktop && <Sidebar tucked={navTucked} />}
 
       <div
         style={{
-          marginLeft: isDesktop ? SIDEBAR_WIDTH : undefined,
+          marginLeft: isDesktop ? (navTucked ? 0 : SIDEBAR_WIDTH) : undefined,
           marginRight: detailPanelOpen ? DETAIL_PANEL_WIDTH : 0,
           minHeight: '100dvh',
           display: isDesktop ? 'flex' : undefined,
           justifyContent: isDesktop ? 'center' : undefined,
-          transition: 'margin-right 0.2s ease-out',
+          transition: 'margin-right 0.2s ease-out, margin-left 0.25s ease',
         }}
       >
         <div

@@ -80,6 +80,8 @@ export function statusFilter(id: string): TripMapFilter {
 
 export function contactMatchesMapFilter(c: Contact, filter: TripMapFilter): boolean {
   if (filter === 'all') return true
+  // "Stores to visit" only: the grey Google stores, none of your cards.
+  if (filter === 'leads') return false
   if (filter === 'customer') return Boolean(c.is_customer)
   if (filter === 'prospect') return !c.is_customer && !c.visited
   if (filter === 'goods') return !c.is_customer && Boolean(c.visited)

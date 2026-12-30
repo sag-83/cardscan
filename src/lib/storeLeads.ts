@@ -157,8 +157,32 @@ export async function loadStateLeads(stateRaw: string): Promise<LoadedStateLeads
 // phone sees what the laptop found without searching again.
 const stateSettingKey = (state: string) => `store_leads_${state}`
 
-function pushStateLeads(entry: StateLeadCache): Promise<boolean> {
-  return saveAppSetting(stateSettingKey(entry.state), entry)
+// Which states have been searched, on any device — so every device can list them.
+const STATES_INDEX_SETTING = 'store_leads_states'
+
+async function addToStatesIndex(states: string[]): Promise<void> {
+  const cloud = (await fetchAppSetting<string[]>(STATES_INDEX_SETTING)) ?? []
+  const next = [...new Set([...cloud, ...states])].sort()
+  if (next.length !== cloud.length) await saveAppSetting(STATES_INDEX_SETTING, next)
+}
+
+async function pushStateLeads(entry: StateLeadCache): Promise<boolean> {
+  const ok = await saveAppSetting(stateSettingKey(entry.state), entry)
+  if (ok) void addToStatesIndex([entry.state]).catch(() => undefined)
+  return ok
+}
+
+/**
+ * Every state searched on this device or any other, oldest first. States only
+ * the cloud has are downloaded here so they work offline next time.
+ */
+export async function listSearchedStates(): Promise<string[]> {
+  const local = await listLoadedStates()
+  const cloud = (await fetchAppSetting<string[]>(STATES_INDEX_SETTING).catch(() => null)) ?? []
+  const missing = cloud.filter((st) => !local.includes(st))
+  for (const st of missing) await syncStateLeadsFromCloud(st).catch(() => null)
+  if (local.some((st) => !cloud.includes(st))) void addToStatesIndex(local).catch(() => undefined)
+  return (await listLoadedStates())
 }
 
 function progressOf(e: StateLeadCache | null | undefined): number {
@@ -1048,7 +1072,7 @@ export async function loadUnvisitedLeads(
   contacts: Contact[],
   points: Map<string, { lat: number; lng: number }>,
 ): Promise<StoreLead[]> {
-  const states = await listLoadedStates()
+  const states = await listSearchedStates()
   const user = readUser()
   const cover = buildCoverIndex(contacts, points, user.links)
   const out: StoreLead[] = []

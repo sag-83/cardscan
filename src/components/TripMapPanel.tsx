@@ -61,6 +61,7 @@ import {
   fetchOsmLeads,
   leadToContact,
   linkLeadToContact,
+  listSearchedStates,
   loadStateLeads,
   undismissLead,
   useLeadUserState,
@@ -494,7 +495,64 @@ export function TripMapPanel({
     }
     return { total: leadData.leads.length, covered, closed, dismissed, chains: leadData.chains, left }
   }, [leadData, coverIndex, leadUser.dismissed])
-  const leadsLeft = leadStats?.left
+  /** What the grey dots show: every searched state, or one of them. Separate from the search state. */
+  const [leadView, setLeadView] = useState(() => localStorage.getItem('cs_trip_leads_view_v1') || 'ALL')
+  useEffect(() => {
+    try { localStorage.setItem('cs_trip_leads_view_v1', leadView) } catch { /* ignore */ }
+  }, [leadView])
+  const [searchedStates, setSearchedStates] = useState<string[]>([])
+  const [otherStateLeads, setOtherStateLeads] = useState<Map<string, StoreLead[]>>(() => new Map())
+  const leadDataStamp = `${leadData?.state ?? ''}|${leadData?.leads.length ?? 0}`
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const states = await listSearchedStates().catch(() => [] as string[])
+      if (cancelled) return
+      setSearchedStates(states)
+      const need = leadView === 'ALL' ? states : [leadView]
+      const next = new Map<string, StoreLead[]>()
+      for (const st of need) {
+        if (st === leadState) continue
+        const data = await loadStateLeads(st)
+        next.set(st, data?.leads ?? [])
+      }
+      if (!cancelled) setOtherStateLeads(next)
+    })()
+    return () => { cancelled = true }
+  }, [leadView, leadState, leadDataStamp])
+  // A view state that no longer exists falls back to all.
+  useEffect(() => {
+    if (leadView !== 'ALL' && searchedStates.length && !searchedStates.includes(leadView)) setLeadView('ALL')
+  }, [leadView, searchedStates])
+
+  // Picking a state zooms the map to its grey stores.
+  const [viewFitToken, setViewFitToken] = useState(0)
+  /** Grey dots for the chosen view, minus covered / hidden / closed. */
+  const viewLeadsLeft = useMemo<StoreLead[] | undefined>(() => {
+    const states = leadView === 'ALL' ? [...new Set([...searchedStates, ...(leadData ? [leadState] : [])])] : [leadView]
+    const raw: StoreLead[] = []
+    for (const st of states) {
+      const list = st === leadState ? leadData?.leads : otherStateLeads.get(st)
+      if (list) raw.push(...list)
+    }
+    if (!raw.length && !leadData) return undefined
+    const seen = new Set<string>()
+    return raw.filter((l) => {
+      if (seen.has(l.id)) return false
+      seen.add(l.id)
+      return !coverIndex.match(l) && !leadUser.dismissed[l.id] && l.closed !== 'permanent'
+    })
+  }, [leadView, searchedStates, leadState, leadData, otherStateLeads, coverIndex, leadUser.dismissed])
+  const leadsLeft = viewLeadsLeft
+  useEffect(() => {
+    if (!viewFitToken || !leadsLeft?.length) return
+    // Wait until the picked state's stores are the ones loaded.
+    if (leadView !== 'ALL' && !leadsLeft.some((l) => normalizeStateValue(l.state) === leadView)) return
+    const b = L.latLngBounds(leadsLeft.map((l) => [l.lat, l.lng] as [number, number]))
+    if (b.isValid()) mapRef.current?.fitBounds(b.pad(0.06), { maxZoom: 11, animate: true })
+    // Once per pick, after that state's stores have loaded.
+    setViewFitToken(0)
+  }, [viewFitToken, leadsLeft, leadView])
   // A store that just got its card drops off the map, so close its sheet.
   useEffect(() => {
     if (selectedLead && leadsLeft && !leadsLeft.some((l) => l.id === selectedLead.id)) setSelectedLead(null)
@@ -990,8 +1048,9 @@ export function TripMapPanel({
       return
     }
     pendingLeadRef.current = focusLeadRequest.id
-    const st = normalizeStateValue(focusLeadRequest.state)
-    if (st && st !== leadState) setLeadState(st)
+    // Not in the states being shown — show all searched states so it appears.
+    if (leadView !== 'ALL') setLeadView('ALL')
+    setShowLeads(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusLeadRequest?.n])
   useEffect(() => {
@@ -1587,14 +1646,14 @@ export function TripMapPanel({
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
           <FilterChip
             active={filter === 'leads'}
-            label={leadStats
-              ? (compact ? `To visit ${leadStats.left.length}` : `Stores to visit · ${leadState} (${leadStats.left.length})`)
+            label={leadsLeft
+              ? (compact ? `To visit ${leadsLeft.length}` : `Stores to visit (${leadsLeft.length})`)
               : (compact ? 'To visit' : 'Stores to visit')}
             title="Only the grey stores you've never visited (none of your cards). Tap again for everything."
             color={LEAD_COLOR}
             compact={compact}
             onClick={() => {
-              if (!leadStats) {
+              if (!leadsLeft && !searchedStates.length) {
                 // Nothing searched yet: open the panel to pick a state.
                 setShowLeads(true)
                 setLeadsOpen(true)
@@ -1632,6 +1691,31 @@ export function TripMapPanel({
           >
             {showLeads ? <Eye className="size-3.5" aria-hidden /> : <EyeOff className="size-3.5" aria-hidden />}
           </button>
+          {searchedStates.length > 0 && (
+            <select
+              value={leadView}
+              onChange={(e) => {
+                const v = e.target.value
+                setLeadView(v)
+                setShowLeads(true)
+                setSelectedLead(null)
+                setViewFitToken((n) => n + 1)
+              }}
+              aria-label="Which states' grey stores to show"
+              title="Grey stores from every state you've searched, or just one"
+              style={{
+                flexShrink: 0, height: compact ? 24 : 28, borderRadius: 99, padding: '0 8px', cursor: 'pointer',
+                fontSize: compact ? 11 : 12, fontWeight: 700,
+                border: `1px solid ${showLeads ? LEAD_COLOR : 'var(--border)'}`,
+                background: 'var(--bg3)', color: 'var(--text)',
+              }}
+            >
+              <option value="ALL">All searched states</option>
+              {searchedStates.map((st) => (
+                <option key={st} value={st}>{CODE_TO_NAME[st] ?? st}</option>
+              ))}
+            </select>
+          )}
         </span>
         {(liveChips.length > 0 || allStatuses.length > 0) && (
           <span
@@ -1964,7 +2048,7 @@ export function TripMapPanel({
               })}
               {leadHits.length > 0 && (
                 <div style={{ ...sectionHead, color: '#4285f4', background: 'rgba(66,133,244,.08)' }}>
-                  From Google · not visited yet ({leadState})
+                  From Google · not visited yet ({leadView === 'ALL' ? 'all searched states' : leadView})
                 </div>
               )}
               {leadHits.map((lead) => (

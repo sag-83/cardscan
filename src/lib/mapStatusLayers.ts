@@ -78,15 +78,44 @@ export function statusFilter(id: string): TripMapFilter {
   return `status:${id}`
 }
 
+/**
+ * Several layers can be on at once ("customer,goods,leads"): a card shows when
+ * it matches ANY of them. 'all' (or nothing) means no layer filter.
+ */
+export function filterParts(filter: TripMapFilter): string[] {
+  return !filter || filter === 'all' ? [] : filter.split(',').filter(Boolean)
+}
+export function hasFilter(filter: TripMapFilter, key: string): boolean {
+  return filterParts(filter).includes(key)
+}
+/** Tap a chip: switch that layer on or off, keeping the others. */
+export function toggleFilter(filter: TripMapFilter, key: string): TripMapFilter {
+  const parts = filterParts(filter)
+  const next = parts.includes(key) ? parts.filter((p) => p !== key) : [...parts, key]
+  return next.length ? next.join(',') : 'all'
+}
+export function withoutFilter(filter: TripMapFilter, key: string): TripMapFilter {
+  const next = filterParts(filter).filter((p) => p !== key)
+  return next.length ? next.join(',') : 'all'
+}
+export function withFilter(filter: TripMapFilter, key: string): TripMapFilter {
+  return hasFilter(filter, key) ? filter : [...filterParts(filter), key].join(',')
+}
+
+function matchesLayer(c: Contact, layer: string): boolean {
+  // "Stores to visit": the grey Google stores, none of your cards.
+  if (layer === 'leads') return false
+  if (layer === 'customer') return Boolean(c.is_customer)
+  if (layer === 'prospect') return !c.is_customer && !c.visited
+  if (layer === 'goods') return !c.is_customer && Boolean(c.visited)
+  if (layer.startsWith('status:')) return (c.custom_statuses ?? []).includes(layer.slice(7))
+  return false
+}
+
 export function contactMatchesMapFilter(c: Contact, filter: TripMapFilter): boolean {
-  if (filter === 'all') return true
-  // "Stores to visit" only: the grey Google stores, none of your cards.
-  if (filter === 'leads') return false
-  if (filter === 'customer') return Boolean(c.is_customer)
-  if (filter === 'prospect') return !c.is_customer && !c.visited
-  if (filter === 'goods') return !c.is_customer && Boolean(c.visited)
-  if (filter.startsWith('status:')) return (c.custom_statuses ?? []).includes(filter.slice(7))
-  return true
+  const parts = filterParts(filter)
+  if (!parts.length) return true
+  return parts.some((layer) => matchesLayer(c, layer))
 }
 
 /**
@@ -95,12 +124,17 @@ export function contactMatchesMapFilter(c: Contact, filter: TripMapFilter): bool
  * Goods shown, then Non-customer.
  */
 export function mapPinColor(c: Contact | undefined, filter: TripMapFilter, chips: MapStatusChip[]): string {
-  if (filter === 'goods') return GOODS_COLOR
-  if (filter.startsWith('status:')) {
-    return chips.find((ch) => ch.id === filter.slice(7))?.color ?? GOODS_COLOR
-  }
+  const parts = filterParts(filter)
   if (!c) return PROSPECT_COLOR
-  if (filter === 'all') {
+  // Layers on: each pin wears the color of the first selected layer it matches.
+  for (const layer of parts) {
+    if (!matchesLayer(c, layer)) continue
+    if (layer === 'customer') return CUSTOMER_COLOR
+    if (layer === 'goods') return GOODS_COLOR
+    if (layer === 'prospect') return PROSPECT_COLOR
+    if (layer.startsWith('status:')) return chips.find((ch) => ch.id === layer.slice(7))?.color ?? GOODS_COLOR
+  }
+  if (!parts.length) {
     const own = new Set(c.custom_statuses ?? [])
     const chip = chips.find((ch) => own.has(ch.id))
     if (chip) return chip.color

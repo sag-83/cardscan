@@ -40,8 +40,13 @@ import {
   GOODS_COLOR,
   PROSPECT_COLOR,
   contactMatchesMapFilter,
+  filterParts,
+  hasFilter,
   mapPinColor,
   statusFilter,
+  toggleFilter,
+  withFilter,
+  withoutFilter,
   useMapStatusChips,
   type TripMapFilter,
 } from '../lib/mapStatusLayers'
@@ -342,7 +347,8 @@ export function TripMapPanel({
   )
   // A layer that's no longer on the bar can't stay selected.
   useEffect(() => {
-    if (filter.startsWith('status:') && !liveChips.some((ch) => statusFilter(ch.id) === filter)) onFilterChange('all')
+    const gone = filterParts(filter).filter((f) => f.startsWith('status:') && !liveChips.some((ch) => statusFilter(ch.id) === f))
+    if (gone.length) onFilterChange(gone.reduce((f, g) => withoutFilter(f, g), filter))
   }, [filter, liveChips, onFilterChange])
   const matchesFilter = (contactId: string) => {
     const c = contactById.get(contactId)
@@ -443,7 +449,7 @@ export function TripMapPanel({
   // Grey pins show by default whenever a state has been searched (any device).
   const [showLeads, setShowLeads] = useState(() => localStorage.getItem('cs_trip_show_leads_v1') !== '0')
   /** Grey dots draw on "All" and on the "Stores to visit" chip — not under Customers, Goods shown, … */
-  const leadsShown = showLeads && (filter === 'all' || filter === 'leads')
+  const leadsShown = showLeads && (filter === 'all' || hasFilter(filter, 'leads'))
   const [leadsOpen, setLeadsOpen] = useState(false)
   const [leadState, setLeadState] = useState(() => (
     localStorage.getItem('cs_trip_leads_state_v1') || normalizeStateValue(boundaryFilter.state) || 'NJ'
@@ -1620,32 +1626,32 @@ export function TripMapPanel({
           onClick={() => onFilterChange('all')}
         />
         <FilterChip
-          active={filter === 'customer'}
+          active={hasFilter(filter, 'customer')}
           label={compact ? `Cust ${counts.customer}` : `Customers (${counts.customer})`}
           title="Current Customer is on"
           color={CUSTOMER_COLOR}
           compact={compact}
-          onClick={() => onFilterChange(filter === 'customer' ? 'all' : 'customer')}
+          onClick={() => onFilterChange(toggleFilter(filter, 'customer'))}
         />
         <FilterChip
-          active={filter === 'goods'}
+          active={hasFilter(filter, 'goods')}
           label={compact ? `Shown ${counts.shownGoods}` : `Goods shown, not customer (${counts.shownGoods})`}
           title="Showed Goods is on, but not a customer yet"
           color={GOODS_COLOR}
           compact={compact}
-          onClick={() => onFilterChange(filter === 'goods' ? 'all' : 'goods')}
+          onClick={() => onFilterChange(toggleFilter(filter, 'goods'))}
         />
         <FilterChip
-          active={filter === 'prospect'}
+          active={hasFilter(filter, 'prospect')}
           label={compact ? `Not shown ${counts.notShown}` : `Not shown goods yet (${counts.notShown})`}
           title="Not a customer, and goods not shown yet"
           color={PROSPECT_COLOR}
           compact={compact}
-          onClick={() => onFilterChange(filter === 'prospect' ? 'all' : 'prospect')}
+          onClick={() => onFilterChange(toggleFilter(filter, 'prospect'))}
         />
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
           <FilterChip
-            active={filter === 'leads'}
+            active={hasFilter(filter, 'leads')}
             label={leadsLeft
               ? (compact ? `To visit ${leadsLeft.length}` : `Stores to visit (${leadsLeft.length})`)
               : (compact ? 'To visit' : 'Stores to visit')}
@@ -1659,13 +1665,12 @@ export function TripMapPanel({
                 setLeadsOpen(true)
                 return
               }
-              if (filter === 'leads') {
-                onFilterChange('all')
+              if (hasFilter(filter, 'leads')) {
+                onFilterChange(withoutFilter(filter, 'leads'))
                 return
               }
               setShowLeads(true)
-              setSelected(null)
-              onFilterChange('leads')
+              onFilterChange(withFilter(filter, 'leads'))
             }}
           />
           <button
@@ -1676,7 +1681,7 @@ export function TripMapPanel({
               if (!next) {
                 setSelectedLead(null)
                 setLeadsOpen(false)
-                if (filter === 'leads') onFilterChange('all')
+                if (hasFilter(filter, 'leads')) onFilterChange(withoutFilter(filter, 'leads'))
               }
             }}
             aria-label={showLeads ? 'Hide grey stores' : 'Show grey stores'}
@@ -1735,13 +1740,13 @@ export function TripMapPanel({
           return (
             <FilterChip
               key={ch.id}
-              active={filter === value}
+              active={hasFilter(filter, value)}
               label={`${st.label} ${compact ? '' : '('}${counts.byStatus.get(ch.id) ?? 0}${compact ? '' : ')'}`}
               color={ch.color}
               compact={compact}
-              onClick={() => onFilterChange(filter === value ? 'all' : value)}
+              onClick={() => onFilterChange(toggleFilter(filter, value))}
               onRemove={() => {
-                if (filter === value) onFilterChange('all')
+                if (hasFilter(filter, value)) onFilterChange(withoutFilter(filter, value))
                 removeStatusChip(ch.id)
               }}
             />
@@ -1765,7 +1770,7 @@ export function TripMapPanel({
                 const id = e.target.value
                 if (!id) return
                 addStatusChip(id)
-                onFilterChange(statusFilter(id))
+                onFilterChange(withFilter(filter, statusFilter(id)))
               }}
               style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer', width: '100%' }}
             >

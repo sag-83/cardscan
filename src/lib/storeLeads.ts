@@ -770,6 +770,32 @@ export interface LeadUserState {
   dismissed: Record<string, number>
   /** Shop → the card made for it (scan / add). */
   links: Record<string, string>
+  /**
+   * "Not for me" — stays on the map crossed out, never planned. Newest change
+   * wins across devices, so un-marking sticks too.
+   */
+  skipped: Record<string, { on: boolean; at: number }>
+}
+
+/** True when the store is marked "Not for me". */
+export function isLeadSkipped(user: LeadUserState, id: string): boolean {
+  return Boolean(user.skipped[id]?.on)
+}
+
+export function setLeadSkipped(id: string, on: boolean) {
+  const s = readUser()
+  writeUser({ ...s, skipped: { ...s.skipped, [id]: { on, at: Date.now() } } })
+}
+
+function mergeSkipped(
+  a: LeadUserState['skipped'] = {},
+  b: LeadUserState['skipped'] = {},
+): LeadUserState['skipped'] {
+  const out = { ...a }
+  for (const [id, v] of Object.entries(b)) {
+    if (!out[id] || v.at > out[id].at) out[id] = v
+  }
+  return out
 }
 
 const USER_KEY = 'cs_store_leads_user_v1'
@@ -779,9 +805,9 @@ const USER_EVENT = 'cs-store-leads-user'
 function readUser(): LeadUserState {
   try {
     const raw = JSON.parse(localStorage.getItem(USER_KEY) || '{}')
-    return { dismissed: raw.dismissed ?? {}, links: raw.links ?? {} }
+    return { dismissed: raw.dismissed ?? {}, links: raw.links ?? {}, skipped: raw.skipped ?? {} }
   } catch {
-    return { dismissed: {}, links: {} }
+    return { dismissed: {}, links: {}, skipped: {} }
   }
 }
 
@@ -824,15 +850,20 @@ export async function syncLeadUserState(): Promise<void> {
   const local = readUser()
   if (!cloud) {
     // Cloud has nothing yet (e.g. the table was just created) — share ours.
-    if (Object.keys(local.dismissed).length || Object.keys(local.links).length) void saveAppSetting(USER_SETTING, local)
+    if (Object.keys(local.dismissed).length || Object.keys(local.links).length || Object.keys(local.skipped).length) {
+      void saveAppSetting(USER_SETTING, local)
+    }
     return
   }
   const merged: LeadUserState = {
     dismissed: { ...(cloud.dismissed ?? {}), ...local.dismissed },
     links: { ...(cloud.links ?? {}), ...local.links },
+    skipped: mergeSkipped(cloud.skipped, local.skipped),
   }
   const changed = JSON.stringify(merged) !== JSON.stringify(local)
-  const cloudBehind = JSON.stringify(merged) !== JSON.stringify({ dismissed: cloud.dismissed ?? {}, links: cloud.links ?? {} })
+  const cloudBehind = JSON.stringify(merged) !== JSON.stringify({
+    dismissed: cloud.dismissed ?? {}, links: cloud.links ?? {}, skipped: cloud.skipped ?? {},
+  })
   if (changed) writeUser(merged, false)
   if (cloudBehind) void saveAppSetting(USER_SETTING, merged)
 }
@@ -1082,7 +1113,7 @@ export async function loadUnvisitedLeads(
     for (const l of data?.leads ?? []) {
       if (seen.has(l.id)) continue
       seen.add(l.id)
-      if (l.closed === 'permanent' || user.dismissed[l.id] || cover.match(l)) continue
+      if (l.closed === 'permanent' || user.dismissed[l.id] || isLeadSkipped(user, l.id) || cover.match(l)) continue
       out.push(l)
     }
   }

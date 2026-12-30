@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react'
-import { Clock, Download, ExternalLink, EyeOff, Globe, Loader2, LocateFixed, MapPin, Navigation, Phone, Plus, ScanLine, Share2, X } from 'lucide-react'
+import { Ban, Clock, Download, RotateCcw, ExternalLink, EyeOff, Globe, Loader2, LocateFixed, MapPin, Navigation, Phone, Plus, ScanLine, Share2, X } from 'lucide-react'
 import { CODE_TO_NAME } from '../lib/mapBoundaries'
 import { GOOGLE_FREE_PER_MONTH, KIND_LABEL, hardCap, type GoogleCallKind, type GoogleUsage } from '../lib/googleUsage'
 import { fetchLeadDetails, type FetchProgress, type LeadDetails, type LeadSource, type LoadedStateLeads, type StoreLead } from '../lib/storeLeads'
@@ -247,13 +247,16 @@ function todayLine(info: LeadDetails | null): string {
 
 /** Google Maps–style card for a tapped grey store (pin or search result). */
 export function LeadSheet({
-  lead, onScan, onAdd, onDismiss, onClose,
+  lead, onScan, onAdd, onDismiss, onClose, skipped = false, onToggleSkip,
 }: {
   lead: StoreLead
   onScan: () => void
   onAdd: () => void
   onDismiss: () => void
   onClose: () => void
+  /** Marked "Not for me": stays on the map crossed out, never planned. */
+  skipped?: boolean
+  onToggleSkip?: () => void
 }) {
   const [details, setDetails] = useState<LeadDetails | null | 'loading'>(lead.source === 'google' ? 'loading' : null)
   const [allHours, setAllHours] = useState(false)
@@ -265,6 +268,8 @@ export function LeadSheet({
     setOpenReview(null)
     setTab('overview')
     if (lead.source !== 'google') { setDetails(null); return }
+    // Already decided against it — don't spend a Google lookup on photos / hours.
+    if (skipped) { setDetails(null); return }
     setDetails('loading')
     void fetchLeadDetails(lead).then((d) => { if (alive) setDetails(d) })
     return () => { alive = false }
@@ -317,6 +322,15 @@ export function LeadSheet({
               <span style={{ color: 'var(--text3)' }}>{info?.category || 'Jewelry store'}</span>
             </div>
             <div style={{ marginTop: 5 }}><GoogleLeadBadge /></div>
+            {skipped && (
+              <div style={{
+                marginTop: 7, padding: '6px 9px', borderRadius: 9, fontSize: 12, fontWeight: 700, lineHeight: 1.35,
+                background: 'var(--chip-danger-bg)', color: 'var(--chip-danger-fg)', display: 'inline-flex', alignItems: 'center', gap: 6,
+              }}>
+                <X className="size-3.5 shrink-0" aria-hidden />
+                You marked this “Not for me” — it’s left out of trips.
+              </div>
+            )}
           </div>
           <button type="button" onClick={onClose} aria-label="Close" style={ghost}>
             <X className="size-3.5" aria-hidden />
@@ -362,6 +376,13 @@ export function LeadSheet({
           {lead.phone && <RoundAction label="Call" href={`tel:${lead.phone.replace(/[^\d+]/g, '')}`} icon={<Phone className="size-4" aria-hidden />} />}
           {lead.website && <RoundAction label="Website" href={lead.website} icon={<Globe className="size-4" aria-hidden />} />}
           {lead.mapsUrl && <RoundAction label="Google Maps" href={lead.mapsUrl} icon={<ExternalLink className="size-4" aria-hidden />} />}
+          {onToggleSkip && (
+            <RoundAction
+              label={skipped ? 'Undo ✕' : 'Not for me'}
+              onClick={onToggleSkip}
+              icon={skipped ? <RotateCcw className="size-4" aria-hidden /> : <Ban className="size-4" aria-hidden />}
+            />
+          )}
           <RoundAction label="Hide" onClick={onDismiss} icon={<EyeOff className="size-4" aria-hidden />} />
         </div>
 

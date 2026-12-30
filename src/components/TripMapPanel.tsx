@@ -66,7 +66,9 @@ import {
   fetchOsmLeads,
   leadToContact,
   linkLeadToContact,
+  isLeadSkipped,
   listSearchedStates,
+  setLeadSkipped,
   loadStateLeads,
   undismissLead,
   useLeadUserState,
@@ -940,23 +942,40 @@ export function TripMapPanel({
       const isFocus = selectedLead?.id === lead.id
       const onRoute = dayColorByContact.get(`lead:${lead.id}`)
       if (cone && !onRoute && !isFocus && !inDirectionCone(lead, cone)) continue
+      // "Not for me": stays on the map, faded and crossed out.
+      const skipped = isLeadSkipped(leadUser, lead.id)
       const marker = L.circleMarker([lead.lat, lead.lng], {
         renderer: leadRendererRef.current ?? undefined,
         radius: (isFocus ? 10 : onRoute ? 8 : 6) + grow,
         color: isFocus ? '#ff3b30' : '#fff',
         weight: isFocus ? 3 : onRoute ? 2.5 : 1.5,
         opacity: 1,
-        fillColor: isFocus ? '#ff3b30' : onRoute ? onRoute.color : LEAD_COLOR,
-        fillOpacity: lead.closed ? 0.5 : 0.95,
+        fillColor: isFocus ? '#ff3b30' : onRoute ? onRoute.color : skipped ? '#c7c7cc' : LEAD_COLOR,
+        fillOpacity: skipped ? 0.6 : lead.closed ? 0.5 : 0.95,
         interactive: !COARSE_POINTER,
       })
+      if (skipped) {
+        const size = 2 * ((isFocus ? 10 : 6) + grow) + 4
+        L.marker([lead.lat, lead.lng], {
+          interactive: false,
+          keyboard: false,
+          icon: L.divIcon({
+            className: '',
+            iconSize: [size, size],
+            iconAnchor: [size / 2, size / 2],
+            html: `<svg width="${size}" height="${size}" viewBox="0 0 10 10" style="display:block;pointer-events:none"><path d="M2 2 L8 8 M8 2 L2 8" stroke="#d70015" stroke-width="1.6" stroke-linecap="round"/></svg>`,
+          }),
+        }).addTo(layer)
+      }
       const rating = typeof lead.rating === 'number'
         ? `<div style="color:#b26b00;font-weight:700">★ ${lead.rating.toFixed(1)}${lead.reviews ? ` · ${lead.reviews} reviews` : ''}</div>`
         : ''
       const where = lead.city || lead.address
       marker.bindTooltip(
         `<div style="font-weight:800">${escapeHtml(lead.name)}</div>${rating}`
-          + `<div style="color:#666">Not visited yet${where ? ` · ${escapeHtml(where)}` : ''}</div>`
+          + (skipped
+            ? `<div style="color:#d70015;font-weight:700">✕ Not for me${where ? ` · ${escapeHtml(where)}` : ''}</div>`
+            : `<div style="color:#666">Not visited yet${where ? ` · ${escapeHtml(where)}` : ''}</div>`)
           + '<div style="color:#888;font-size:11px">Click for photos, hours & actions</div>',
         { direction: 'top', opacity: 0.97, offset: [0, -4] },
       )
@@ -966,7 +985,7 @@ export function TripMapPanel({
       if (isFocus) leadFocus = marker
     }
     leadFocus?.bringToFront()
-  }, [leadsShown, leadsLeft, zoom, selectedLead, cone, dayColorByContact])
+  }, [leadsShown, leadsLeft, zoom, selectedLead, cone, dayColorByContact, leadUser])
 
   // Big pulsing pin + name on the focused spot, above everything else.
   useEffect(() => {
@@ -2077,8 +2096,11 @@ export function TripMapPanel({
                   }}
                 >
                   <div style={{ fontSize: 12.5, fontWeight: 750, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    {lead.name}
+                    <span style={isLeadSkipped(leadUser, lead.id) ? { textDecoration: 'line-through', opacity: 0.6 } : undefined}>{lead.name}</span>
                     <GoogleLeadBadge small />
+                    {isLeadSkipped(leadUser, lead.id) && (
+                      <span style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--chip-danger-fg)' }}>✕ Not for me</span>
+                    )}
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                     {typeof lead.rating === 'number' && (
@@ -2215,6 +2237,14 @@ export function TripMapPanel({
               showToast(`${selectedLead.name} hidden — “show again” in Stores to visit brings it back`)
             }}
             onClose={() => setSelectedLead(null)}
+            skipped={isLeadSkipped(leadUser, selectedLead.id)}
+            onToggleSkip={() => {
+              const next = !isLeadSkipped(leadUser, selectedLead.id)
+              setLeadSkipped(selectedLead.id, next)
+              showToast(next
+                ? `${selectedLead.name} crossed out — stays on the map with ✕, never planned`
+                : `${selectedLead.name} is back on your list`)
+            }}
           />
         )}
 
